@@ -13,6 +13,9 @@ struct ModelInfo: Identifiable, Hashable {
     var tag: String?
     var maxContext: Int?
     var ready = true
+    /// Accepts photos (and possibly video): the server lists `vision: true` (or `multimodal: true`).
+    var vision = false
+    var isOnDevice: Bool { id == OnDeviceModel.id }
 
     var title: String { name ?? id }
     var isReasoning: Bool { tag == "reasoning" || (notes ?? "").localizedCaseInsensitiveContains("<think>") }
@@ -26,7 +29,7 @@ struct ModelInfo: Identifiable, Hashable {
 struct ModelCatalog { var ready: [ModelInfo]; var unavailable: [ModelInfo] }
 struct ModelTest { var reply: String; var seconds: Double }
 
-/// Port of `src/models.js` (kept ready for an upcoming feature; the journal sends nothing to a model yet): the user's existing model server, authenticated with `Authorization: Bearer` (plus legacy `x-model-token`).
+/// Port of `src/models.js`: the user's existing model server, authenticated with `Authorization: Bearer` (plus legacy `x-model-token`).
 enum ModelClient {
     static func baseURL(_ value: String) throws -> String {
         guard let components = URLComponents(string: value.trimmingCharacters(in: .whitespaces)), let scheme = components.scheme?.lowercased(),
@@ -97,7 +100,8 @@ enum ModelClient {
             ModelInfo(id: model["id"] as! String, name: model["name"] as? String, index: number(model["index"]),
                       purpose: describe(model["purpose"]), quant: describe(model["quant"]), size: describe(model["size"]), notes: describe(model["notes"]),
                       isDefault: model["default"] as? Bool == true, tag: describe(model["label"]), maxContext: number(model["max_context"]).map { Int($0) },
-                      ready: (model["downloaded"] as? Bool) != false && (model["available"] as? Bool) != false)
+                      ready: (model["downloaded"] as? Bool) != false && (model["available"] as? Bool) != false,
+                      vision: model["vision"] as? Bool == true || model["multimodal"] as? Bool == true)
         }
         let byIndex: (ModelInfo, ModelInfo) -> Bool = { ($0.index ?? .infinity) < ($1.index ?? .infinity) }
         // Automatic choice: the server's default model first, then the lowest index.
@@ -119,21 +123,34 @@ enum ModelClient {
         return ModelTest(reply: answer.isEmpty ? "(only hidden reasoning was returned)" : String(answer.prefix(600)), seconds: Date().timeIntervalSince(started))
     }
 
-    /// Generic completion for upcoming features. Routes to the Apple on-device model when it is the chosen model.
-    static func complete(_ settings: Settings, system: String, prompt: String, modelId: String? = nil) async throws -> (reply: String, modelUsed: String) {
+    /// The model requests go to: the Apple on-device model when it is chosen (or when no server is set), else the chosen
+    /// server model, else the server default. Mirrors `resolveModel`.
+    static func resolve(_ settings: Settings, modelId: String? = nil) async throws -> ModelInfo {
         let requested = modelId ?? settings.modelId
-        if OnDeviceModel.isSelected(requested) || (requested.isEmpty && settings.modelUrl.isEmpty && OnDeviceModel.isReady) {
-            let reply = stripReasoning(try await OnDeviceModel.respond(system: system, prompt: prompt))
-            guard !reply.isEmpty else { throw AppError(502, "The built-in model returned no text.") }
-            return (reply, OnDeviceModel.title)
-        }
+        if OnDeviceModel.isSelected(requested) || (requested.isEmpty && settings.modelUrl.isEmpty && OnDeviceModel.isReady) { return OnDeviceModel.info }
         let models = try await listModels(settings)
         guard !models.isEmpty else { throw AppError(502, "No available models were returned by the model API.") }
         guard let model = requested.isEmpty ? models.first : models.first(where: { $0.id == requested }) else {
             throw AppError(400, "The selected model is unavailable. Refresh models in Settings and choose another.")
         }
-        let body = try JSONSerialization.data(withJSONObject: ["model": model.id, "system_prompt": system, "prompt": prompt])
-        let data = try await call(settings, path: "/api/complete", method: "POST", body: body)
+        return model
+    }
+
+    /// One completion. `media` (mime type and bytes) is sent base64-encoded, only to server models that list `vision`.
+    /// Pass `model` (from `resolve`) to skip listing models again. Mirrors `complete` in src/models.js.
+    static func complete(_ settings: Settings, system: String, prompt: String, modelId: String? = nil,
+                         media: [(mime: String, data: Data)] = [], model: ModelInfo? = nil) async throws -> (reply: String, modelUsed: String) {
+        var chosen = model
+        if chosen == nil { chosen = try await resolve(settings, modelId: modelId) }
+        guard let model = chosen else { throw AppError(502, "No model is available.") }
+        if model.isOnDevice {
+            let reply = stripReasoning(try await OnDeviceModel.respond(system: system, prompt: prompt))
+            guard !reply.isEmpty else { throw AppError(502, "The built-in model returned no text.") }
+            return (reply, OnDeviceModel.title)
+        }
+        var request: [String: Any] = ["model": model.id, "system_prompt": system, "prompt": prompt]
+        if !media.isEmpty && model.vision { request["media"] = media.map { ["type": $0.mime, "data": $0.data.base64EncodedString()] } }
+        let data = try await call(settings, path: "/api/complete", method: "POST", body: try JSONSerialization.data(withJSONObject: request))
         guard let raw = (data as? [String: Any])?["reply"] as? String, !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw AppError(502, "Model API returned no text in its reply field.")
         }

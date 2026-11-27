@@ -4,7 +4,9 @@ import { useEffect, useMemo, useState } from 'react';
 import { Icon } from './ui.js';
 import { Carousel } from './carousel.js';
 import { ShareDialog } from './share.js';
-import { caption, formatDay, formatMonth, monthKey, moodOf, onThisDay, HASHTAG } from '../lib/domain.js';
+import { Markdown } from './markdown.js';
+import { caption, formatDay, formatMonth, monthKey, moodOf, onThisDay, placeLine, HASHTAG } from '../lib/domain.js';
+import { weekLabel } from '../src/summaries.js';
 
 const PAGE = 20;
 const FILTERS = [['all', 'All'], ['starred', 'Starred'], ['onthisday', 'On this day']];
@@ -31,15 +33,22 @@ export function EntriesView({ app }) {
     addEventListener('resize', update);
     return () => { removeEventListener('scroll', update); removeEventListener('resize', update); setFeedOnToday(false); };
   }, [setFeedOnToday, today, filtered, shown]);
+  // Weekly summaries are posted into the feed at the end of their week (only in "All", not for a single day).
+  const items = useMemo(() => {
+    const posts = filtered.map(entry => ({ key: entry.id, day: entry.day, entry }));
+    if (filter !== 'all' || day) return posts;
+    const weeks = app.summaries.map(summary => ({ key: summary.id, day: summary.end, summary }));
+    return [...posts, ...weeks].sort((a, b) => b.day.localeCompare(a.day) || (b.summary ? 1 : 0) - (a.summary ? 1 : 0));
+  }, [filtered, filter, day, app.summaries]);
   const groups = useMemo(() => {
     const list = [];
-    for (const entry of filtered.slice(0, shown)) {
-      const key = monthKey(entry.day);
-      if (list.at(-1)?.key !== key) list.push({ key, entries: [] });
-      list.at(-1).entries.push(entry);
+    for (const item of items.slice(0, shown)) {
+      const key = monthKey(item.day);
+      if (list.at(-1)?.key !== key) list.push({ key, items: [] });
+      list.at(-1).items.push(item);
     }
     return list;
-  }, [filtered, shown]);
+  }, [items, shown]);
 
   return <div className="page feed-page">
     <header className="page-head">
@@ -62,10 +71,26 @@ export function EntriesView({ app }) {
     </div>}
     {groups.map(group => <section key={group.key} className="month">
       <h2 className="month-title">{formatMonth(group.key)}</h2>
-      <div className="feed">{group.entries.map(entry => <Post key={entry.id} entry={entry} app={app} />)}</div>
+      <div className="feed">{group.items.map(item => item.entry ? <Post key={item.key} entry={item.entry} app={app} /> : <WeekPost key={item.key} summary={item.summary} app={app} />)}</div>
     </section>)}
-    {filtered.length > shown && <div className="more"><button className="button" onClick={() => setShown(count => count + PAGE)}>Show more ({filtered.length - shown} left)</button></div>}
+    {items.length > shown && <div className="more"><button className="button" onClick={() => setShown(count => count + PAGE)}>Show more ({items.length - shown} left)</button></div>}
   </div>;
+}
+
+/** A weekly summary made by your model, posted to the feed when the week is over. */
+export function WeekPost({ summary, app }) {
+  return <article className="post week-post" aria-label={`Weekly summary, ${weekLabel(summary.start, summary.end)}`}>
+    <header className="post-head">
+      <span className="week-badge"><Icon name="sparkle" /> Week in review</span>
+      <span className="week-range">{weekLabel(summary.start, summary.end)}</span>
+      <span className="spacer" />
+      <button className="icon-button" aria-label="Remove from feed" title="Remove from feed" onClick={() => app.hideSummary(summary.id)}><Icon name="close" /></button>
+    </header>
+    <div className="post-body">
+      <Markdown text={summary.text} className="week-text" />
+      <small className="muted">Summarized by {summary.model || 'your model'} from {summary.entryCount} entr{summary.entryCount === 1 ? 'y' : 'ies'}.</small>
+    </div>
+  </article>;
 }
 
 /** Caption text with inline #tags styled. */
@@ -90,6 +115,7 @@ export function Post({ entry, app, actions, journalTitle }) {
   const short = useMemo(() => caption(entry.body), [entry.body]);
   const full = useMemo(() => open ? caption(entry.body, Infinity).text : short.text, [open, entry.body, short.text]);
   const view = () => !entry.archived && app.openEntry(entry.id);
+  const where = placeLine(entry);
   return <article className="post" data-day={entry.day} aria-label={`Entry from ${formatDay(entry.day)}`}>
     <header className="post-head">
       <button className="post-date" onClick={view} disabled={entry.archived}>
@@ -105,6 +131,7 @@ export function Post({ entry, app, actions, journalTitle }) {
         <button className="icon-button" aria-label="Open entry" title="Open" onClick={view}><Icon name="pen" /></button>
       </>}
     </header>
+    {where && <p className="place-line"><Icon name="pin" /> {where}</p>}
     {entry.media.length > 0 && <Carousel media={entry.media} />}
     <div className="post-body">
       {entry.prompt && <p className="post-prompt">{entry.prompt}</p>}

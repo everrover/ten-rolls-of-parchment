@@ -4,12 +4,15 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from './ui.js';
 import { Markdown } from './markdown.js';
 import { Carousel } from './carousel.js';
-import { MOODS, entryWords, readingMinutes, formatDay, entryMarkdown, entryFileName, validDay, extractTags, charCount, fitsShort, SHORT_LIMIT, MAX_PHOTOS, HASHTAG } from '../lib/domain.js';
+import { NotesDialog } from './notes.js';
+import { WEATHER, TEMPERATURE_RANGE, PLACE_LIMIT, MOODS, entryWords, readingMinutes, formatDay, entryMarkdown, entryFileName, validDay, extractTags, charCount, fitsShort, SHORT_LIMIT, MAX_PHOTOS, HASHTAG } from '../lib/domain.js';
 
 const SAVE_DELAY = 800;
 const ACCEPT = 'image/jpeg,image/png,image/webp,image/gif,video/mp4,video/quicktime';
-const fieldsOf = entry => ({ body: entry?.body || '', day: entry?.day, mood: entry?.mood ?? null, prompt: entry?.prompt ?? null, starred: !!entry?.starred });
-const same = (a, b) => a.body === b.body && a.day === b.day && a.mood === b.mood && a.prompt === b.prompt && a.starred === b.starred;
+const FIELDS = ['body', 'day', 'mood', 'prompt', 'starred', 'place', 'latitude', 'longitude', 'weather', 'temperature'];
+const fieldsOf = entry => ({ body: entry?.body || '', day: entry?.day, mood: entry?.mood ?? null, prompt: entry?.prompt ?? null, starred: !!entry?.starred,
+  place: entry?.place ?? null, latitude: entry?.latitude ?? null, longitude: entry?.longitude ?? null, weather: entry?.weather ?? null, temperature: entry?.temperature ?? null });
+const same = (a, b) => FIELDS.every(key => a[key] === b[key]);
 const hasContent = fields => !!(fields.body.trim() || fields.mood);
 
 /** The text with its #hashtags wrapped, drawn behind the transparent textarea so tags are highlighted inline. */
@@ -37,6 +40,8 @@ export function Editor({ app, editingKey, entryId, initialDay, initialPrompt }) 
   const [mode, setMode] = useState('write');
   const [uploading, setUploading] = useState(false);
   const [limitHint, setLimitHint] = useState(false);
+  const [notesOpen, setNotesOpen] = useState(false);
+  const [locating, setLocating] = useState(false);
   const saved = useRef(entry ? fieldsOf(entry) : null);
   const idRef = useRef(entryId);
   const latest = useRef(fields);
@@ -54,7 +59,7 @@ export function Editor({ app, editingKey, entryId, initialDay, initialPrompt }) 
     const current = latest.current;
     if (saved.current && same(saved.current, current)) { setStatus('saved'); return idRef.current; }
     if (!idRef.current && !hasContent(current) && !force) { setStatus('empty'); return null; }
-    const payload = { body: current.body, day: current.day, mood: current.mood, prompt: current.prompt, starred: current.starred };
+    const payload = Object.fromEntries(FIELDS.map(key => [key, current[key]]));
     setStatus('saving');
     busy.current = (async () => {
       if (!idRef.current) idRef.current = (await app.createEntry(payload, editingKey)).id;
@@ -81,6 +86,18 @@ export function Editor({ app, editingKey, entryId, initialDay, initialPrompt }) 
   };
 
   useEffect(() => () => { if (timer.current) { clearTimeout(timer.current); flush(); } }, [flush]);
+
+  // Geo-tag: the browser's location (coordinates only; type the place name). New entries get it when Settings › Writing says so.
+  const locate = useCallback(({ quiet = false } = {}) => {
+    if (!navigator.geolocation) { if (!quiet) app.notify('This browser can’t share its location.', true); return; }
+    setLocating(true);
+    navigator.geolocation.getCurrentPosition(position => {
+      setLocating(false);
+      update({ latitude: Math.round(position.coords.latitude * 1e5) / 1e5, longitude: Math.round(position.coords.longitude * 1e5) / 1e5 });
+    }, error => { setLocating(false); if (!quiet) app.notify(error.code === 1 ? 'Location access was blocked. Allow it for 127.0.0.1 in the browser’s site settings.' : 'Could not get your location.', true); },
+    { enableHighAccuracy: false, timeout: 15000, maximumAge: 10 * 60 * 1000 });
+  }, [app]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (!entry && app.geotag) locate({ quiet: true }); }, []); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     const warn = event => { if (status === 'dirty' || status === 'saving') { event.preventDefault(); flush(); } };
     addEventListener('beforeunload', warn);
@@ -142,6 +159,7 @@ export function Editor({ app, editingKey, entryId, initialDay, initialPrompt }) 
         </div>
         <div className="sheet-tools">
           <button className={`icon-button star ${fields.starred ? 'on' : ''}`} aria-pressed={fields.starred} aria-label={fields.starred ? 'Unstar entry' : 'Star entry'} title="Star" onClick={() => update({ starred: !fields.starred })}><Icon name="star" filled={fields.starred} /></button>
+          <button className="icon-button" onClick={async () => { await flush(); if (idRef.current) setNotesOpen(true); }} disabled={!idRef.current} aria-label="View AI notes" title="AI notes"><Icon name="sparkle" /></button>
           <button className="icon-button" onClick={download} disabled={!hasContent(fields)} aria-label="Download as Markdown" title="Download as Markdown"><Icon name="download" /></button>
           <button className="icon-button" onClick={async () => { await flush(); if (idRef.current) app.archiveEntry({ id: idRef.current }); }} disabled={!idRef.current} aria-label="Archive entry" title="Archive"><Icon name="archive" /></button>
         </div>
@@ -153,6 +171,22 @@ export function Editor({ app, editingKey, entryId, initialDay, initialPrompt }) 
         {MOODS.map(mood => <button key={mood.value} role="radio" aria-checked={fields.mood === mood.value} className={`mood ${fields.mood === mood.value ? 'on' : ''}`} title={mood.label}
           onClick={() => update({ mood: fields.mood === mood.value ? null : mood.value })}><span aria-hidden="true">{mood.glyph}</span><span className="mood-label">{mood.label}</span></button>)}
       </div>
+
+      <section className="where-block" aria-label="Place and weather">
+        <div className="where-row">
+          <label className="place-field"><Icon name="pin" /><span className="sr-only">Place</span>
+            <input value={fields.place || ''} maxLength={PLACE_LIMIT} onChange={event => update({ place: event.target.value || null })} placeholder="Place" /></label>
+          <button className="button small" onClick={() => locate()} disabled={locating} title="Add this browser’s location"><Icon name="locate" /> {locating ? 'Locating…' : fields.latitude !== null ? 'Update' : 'Locate'}</button>
+          {fields.latitude !== null && <small className="coords">{fields.latitude.toFixed(3)}, {fields.longitude.toFixed(3)} <button className="link-button" onClick={() => update({ latitude: null, longitude: null })}>clear</button></small>}
+        </div>
+        <div className="weather-row" role="radiogroup" aria-label="Weather">
+          {WEATHER.map(item => <button key={item.id} role="radio" aria-checked={fields.weather === item.id} className={`weather ${fields.weather === item.id ? 'on' : ''}`} title={item.label}
+            onClick={() => update({ weather: fields.weather === item.id ? null : item.id })}><span aria-hidden="true">{item.glyph}</span><span className="sr-only">{item.label}</span></button>)}
+          <label className="temp-field"><span className="sr-only">Temperature in °C</span>
+            <input type="number" inputMode="numeric" min={TEMPERATURE_RANGE[0]} max={TEMPERATURE_RANGE[1]} step="1" value={fields.temperature ?? ''} placeholder="—"
+              onChange={event => { const value = event.target.value === '' ? null : Number(event.target.value); if (value === null || (Number.isInteger(value) && value >= TEMPERATURE_RANGE[0] && value <= TEMPERATURE_RANGE[1])) update({ temperature: value }); }} />°C</label>
+        </div>
+      </section>
 
       <div className="tabs" role="tablist" aria-label="Editor mode">
         <button role="tab" aria-selected={mode === 'write'} className={mode === 'write' ? 'on' : ''} onClick={() => setMode('write')}>Write</button>
@@ -184,6 +218,7 @@ export function Editor({ app, editingKey, entryId, initialDay, initialPrompt }) 
       </footer>
     </article>
 
+    {notesOpen && idRef.current && <NotesDialog app={app} entryId={idRef.current} onClose={() => setNotesOpen(false)} />}
     {idRef.current && <nav className="entry-nav" aria-label="Entry navigation">
       <button className="button small" disabled={!newer} onClick={() => newer && app.openEntry(newer.id)}><Icon name="left" /> Newer</button>
       <button className="button small" onClick={() => app.go('entries')}>Back to feed</button>

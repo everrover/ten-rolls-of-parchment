@@ -23,6 +23,8 @@ struct EditorView: View {
     @State private var picked: [PhotosPickerItem] = []
     @State private var importing = false
     @State private var saveTask: Task<Void, Never>?
+    @State private var showNotes = false
+    @State private var locating = false
 
     enum Status { case empty, dirty, saved, error
         var text: String { switch self { case .empty: "Start typing — it saves itself"; case .dirty: "Editing…"; case .saved: "Saved"; case .error: "Not saved — retrying on next edit" } }
@@ -83,6 +85,7 @@ struct EditorView: View {
                 Button { fields.starred.toggle(); changed() } label: { Image(systemName: fields.starred ? "star.fill" : "star") }
                     .accessibilityLabel(fields.starred ? "Unstar entry" : "Star entry")
                 Menu {
+                    Button { flush(); if entryId != nil { showNotes = true } } label: { Label("View AI notes", systemImage: "sparkles") }.disabled(entryId == nil)
                     Button { exportMarkdown() } label: { Label("Export as Markdown", systemImage: "doc.text") }.disabled(!fields.hasContent)
                     Button(role: .destructive) { confirmArchive = true } label: { Label("Archive", systemImage: "archivebox") }.disabled(entryId == nil)
                 } label: { Image(systemName: "ellipsis.circle") }.accessibilityLabel("More")
@@ -93,6 +96,8 @@ struct EditorView: View {
             Button("Archive", role: .destructive) { flush(); if let entryId { model.archive(entryId) } }
         } message: { Text("It leaves your list and stats. You can restore it from Archive.") }
         .sheet(item: $shareFile) { url in ShareSheet(items: [url]).presentationDetents([.medium, .large]) }
+        .sheet(isPresented: $showNotes) { if let entryId { NotesView(entryId: entryId).environment(\.palette, palette).presentationDetents([.medium, .large]) } }
+        .task { if entryId == nil && model.geotag { await locate(quiet: true) } }
         .onChange(of: picked) { _, items in if !items.isEmpty { Task { await attach(items) } } }
         .onDisappear { flush() }
         .onChange(of: scenePhase) { _, phase in if phase != .active { flush() } }
@@ -147,6 +152,8 @@ struct EditorView: View {
                 }
             }
 
+            whereBlock
+
             HStack {
                 Picker("Mode", selection: $preview) { Text("Write").tag(false); Text("Preview").tag(true) }
                     .pickerStyle(.segmented).frame(maxWidth: 220)
@@ -188,6 +195,67 @@ struct EditorView: View {
         .card(palette, radius: 12)
         .clipShape(RoundedRectangle(cornerRadius: 12))
         .shadow(color: palette.shadow, radius: 14, y: 6)
+    }
+
+    // MARK: Place and weather (geo-tag)
+
+    private var whereBlock: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                HStack(spacing: 6) {
+                    Image(systemName: "mappin.and.ellipse").foregroundStyle(palette.muted)
+                    TextField("Place", text: Binding(get: { fields.place ?? "" }, set: { fields.place = $0.isEmpty ? nil : String($0.prefix(Limits.place)); changed() }))
+                        .font(Fonts.text(14)).textInputAutocapitalization(.words)
+                }
+                .padding(.horizontal, 10).padding(.vertical, 6)
+                .overlay(Capsule().strokeBorder(palette.line))
+                Button { Task { await locate(quiet: false) } } label: {
+                    if locating { ProgressView() } else { Label(fields.latitude == nil ? "Locate" : "Update", systemImage: "location") }
+                }
+                .themedButton(small: true).disabled(locating)
+            }
+            if let latitude = fields.latitude, let longitude = fields.longitude {
+                HStack(spacing: 8) {
+                    Text(String(format: "%.3f, %.3f", latitude, longitude)).font(Fonts.mono(12)).foregroundStyle(palette.muted)
+                    Button("Clear") { fields.latitude = nil; fields.longitude = nil; changed() }.font(Fonts.text(12)).foregroundStyle(palette.accentInk)
+                }
+            }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(Weather.allCases) { weather in
+                        let on = fields.weather == weather.rawValue
+                        Button { fields.weather = on ? nil : weather.rawValue; changed() } label: {
+                            Text(weather.glyph).saturation(on ? 1 : 0.15).frame(width: 34, height: 30)
+                                .background(on ? palette.highlight : .clear, in: Capsule())
+                                .overlay(Capsule().strokeBorder(on ? palette.highlightLine : palette.line))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Weather: \(weather.label)")
+                        .accessibilityAddTraits(on ? .isSelected : [])
+                    }
+                    TextField("—", text: Binding(get: { fields.temperature.map(String.init) ?? "" }, set: { value in
+                        if value.isEmpty { fields.temperature = nil; changed() }
+                        else if let number = Int(value), Weather.temperatureRange.contains(number) { fields.temperature = number; changed() }
+                    }))
+                    .keyboardType(.numbersAndPunctuation).multilineTextAlignment(.center).font(Fonts.text(14))
+                    .frame(width: 52).padding(.vertical, 5).overlay(Capsule().strokeBorder(palette.line))
+                    .accessibilityLabel("Temperature in degrees Celsius")
+                    Text("°C").font(Fonts.text(13)).foregroundStyle(palette.muted)
+                }
+            }
+        }
+    }
+
+    /// Fills coordinates and, when the place is empty, a place name from Apple's reverse geocoder.
+    private func locate(quiet: Bool) async {
+        locating = true
+        defer { locating = false }
+        do {
+            let tag = try await Location.shared.tag()
+            fields.latitude = tag.latitude; fields.longitude = tag.longitude
+            if (fields.place ?? "").isEmpty, let place = tag.place { fields.place = String(place.prefix(Limits.place)) }
+            if entryId != nil || fields.hasContent { changed() }
+        } catch { if !quiet { model.fail(error) } }
     }
 
     private var kindBadge: some View {
@@ -257,7 +325,8 @@ struct EditorView: View {
     private func exportMarkdown() {
         flush()
         let entry = Entry(id: entryId ?? "draft", journalId: model.journalId, day: fields.day, body: fields.body, mood: fields.mood,
-                          tags: tags, starred: fields.starred, archived: false, prompt: fields.prompt, createdAt: "", updatedAt: "")
+                          tags: tags, starred: fields.starred, archived: false, prompt: fields.prompt, place: fields.place, latitude: fields.latitude,
+                          longitude: fields.longitude, weather: fields.weather, temperature: fields.temperature, createdAt: "", updatedAt: "")
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(Domain.fileName(entry))
         do { try Domain.markdown(entry, journalTitle: model.journal?.title ?? "").write(to: url, atomically: true, encoding: .utf8); shareFile = url }
         catch { model.fail(error) }

@@ -33,9 +33,23 @@ final class AppModel: ObservableObject {
     @Published var capturing = false
     @Published var palette = ThemePreference.palette
     @Published var appLock = Preferences.bool("app-lock")
+    /// Weekly summaries posted to the feed (this journal, not hidden).
+    @Published var summaries: [PeriodSummary] = []
+    /// The Ask AI conversation in the Search tab.
+    @Published var chat: [ChatTurn] = []
+    @Published var summarizing = false
+    /// Add the current location to new entries (per device).
+    @Published var geotag = Preferences.bool("geotag")
     private var seq = 0
 
     struct Toast: Equatable, Identifiable { let id = UUID(); var message: String; var error = false }
+    struct ChatTurn: Equatable, Identifiable {
+        let id = UUID()
+        var question: String
+        var answer: Ask.Answer?
+        var error: String?
+        var pending: Bool { answer == nil && error == nil }
+    }
 
     init(store: Store) {
         self.store = store
@@ -59,8 +73,10 @@ final class AppModel: ObservableObject {
             journalId = try store.selectedJournalId()
             entries = try store.entries(journal: journalId)
             settings = store.settings()
+            loadSummaries()
         } catch { fail(error) }
     }
+    func loadSummaries() { summaries = ((try? store.summaries(journal: journalId)) ?? []).filter { $0.period == "week" && !$0.hidden } }
 
     func refreshDay() {
         let now = Domain.localDay()
@@ -84,6 +100,8 @@ final class AppModel: ObservableObject {
             try store.selectJournal(id)
             journalId = id
             entries = try store.entries(journal: id)
+            loadSummaries()
+            chat = []
             path = []
         } catch { fail(error) }
     }
@@ -159,6 +177,52 @@ final class AppModel: ObservableObject {
         notify("Post created. Add a caption.")
     }
 
+    // MARK: Ask AI chat, AI notes and summaries
+
+    func ask(_ question: String) async {
+        let text = question.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, !chat.contains(where: \.pending) else { return }
+        let history = chat.compactMap { turn in turn.answer.map { Ask.Turn(question: turn.question, answer: $0.text) } }.suffix(6)
+        let turn = ChatTurn(question: text)
+        chat.append(turn)
+        let result: Result<Ask.Answer, Error>
+        do { result = .success(try await Ask.ask(text, history: Array(history), store: store, journalId: journalId, settings: settings, today: today)) }
+        catch { result = .failure(error) }
+        guard let index = chat.firstIndex(where: { $0.id == turn.id }) else { return }
+        switch result {
+        case .success(let answer): chat[index].answer = answer
+        case .failure(let error): chat[index].error = (error as? AppError)?.message ?? error.localizedDescription
+        }
+    }
+    func newChat() { chat = [] }
+
+    func note(_ entryId: String) -> EntryNote? { try? store.note(entryId) }
+    func isStale(_ note: EntryNote, entryId: String) -> Bool { (try? store.entry(entryId)).flatMap { $0 }.map { Summaries.noteSource($0) != note.source } ?? false }
+    func makeNote(_ entryId: String) async throws -> EntryNote {
+        guard let entry = try store.entry(entryId) else { throw AppError(404, "Entry not found.") }
+        guard !entry.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !entry.media.isEmpty else { throw AppError(400, "Write something first.") }
+        guard !settings.modelUrl.isEmpty || OnDeviceModel.isSelected(settings.modelId) || OnDeviceModel.isReady else {
+            throw AppError(400, "Connect a model (or turn on Apple Intelligence) in Settings to make AI notes.")
+        }
+        return try await Summaries.makeNote(store: store, settings: settings, model: try await ModelClient.resolve(settings), entry: entry)
+    }
+
+    var canSummarize: Bool { !settings.modelUrl.isEmpty || OnDeviceModel.isSelected(settings.modelId) || OnDeviceModel.isReady }
+    /// Makes what is due (AI notes, daily and weekly summaries). Called on launch, when the app comes back, every
+    /// 15 minutes while open, and from Settings (`manual`). Does nothing while automatic summaries are off unless manual.
+    @discardableResult
+    func runSummaries(manual: Bool = false) async -> Summaries.RunResult {
+        guard manual || (settings.autoSummaries && canSummarize), !summarizing else { return Summaries.RunResult(reason: summarizing ? "Already summarizing." : nil) }
+        summarizing = true
+        defer { summarizing = false; loadSummaries() }
+        do { return try await Summaries.run(store: store, settings: settings, today: today, limit: manual ? 20 : 6, manual: manual) }
+        catch { return Summaries.RunResult(reason: (error as? AppError)?.message ?? error.localizedDescription) }
+    }
+    func hideSummary(_ summary: PeriodSummary) {
+        do { try store.hideSummary(summary.id); loadSummaries(); notify("Weekly summary removed from the feed. Ask AI still uses it.") } catch { fail(error) }
+    }
+    func setGeotag(_ on: Bool) { geotag = on; Preferences.set(on, "geotag") }
+
     // MARK: Settings
 
     func update(_ change: (inout Settings) -> Void) {
@@ -174,7 +238,7 @@ final class AppModel: ObservableObject {
 
     func exportBackup(includeCredentials: Bool, includeMedia: Bool) throws -> URL {
         let data = try Migration.export(store, includeCredentials: includeCredentials, includeMedia: includeMedia)
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("ten-rolls-of-parchment-\(Domain.localDay()).zip")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("erslog-\(Domain.localDay()).zip")
         try data.write(to: url, options: [.atomic, .completeFileProtection])
         return url
     }

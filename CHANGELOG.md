@@ -1,5 +1,28 @@
 # Changelog
 
+## 1.2.0 — 2026-11-27
+
+- **Ask AI is a chat** (Search tab): follow-up questions keep the conversation and its scope; **New chat** starts over.
+  Each answer shows its scope, how many entries it used (in full, via AI notes, via daily or weekly summaries) and links
+  to them.
+- **Scope and filters in the question.** By default the last 7 days, at most 24 entries. Widen or narrow it with
+  `last 3 months`, `this week`, `this year`, `in 2025`, `yesterday`, `mood:great`, `weather:rainy`, `place:Lisbon` and
+  `#tags`.
+- **Fits the model's context.** The newest entries go in full; older ones through weekly or daily summaries or AI notes,
+  within a budget taken from the model's context size (or set in Settings).
+- **AI notes** for each entry: a short summary, topic tags, and a description of each photo (and of a video when it fits
+  the model's context), sent one by one to models that accept images. Open them from an entry (✦ on the web, More ›
+  View AI notes on iOS), next to Export and Archive.
+- **Daily and weekly summaries.** Each finished day gets a summary. When a week (Monday–Sunday) ends, a summary that
+  names its three most interesting moments is posted to your feed as "Week in review" (you can remove it from the feed).
+- **Settings › Summaries & Ask AI**: summarize automatically (on by default; runs only with a model available), Summarize
+  now, and the Ask AI context size. The instructions for notes, photo descriptions, daily and weekly summaries are
+  editable in AI prompts.
+- **Place and weather on entries**: a place name, your location (Locate, or automatically for new entries if you turn
+  it on), weather and temperature. Shown on posts, searchable, and usable as Ask AI filters.
+- Database schema 3 and backup format 3 (with place, weather, notes and summaries). Older databases migrate on start;
+  older backups still import.
+
 ## 1.1.0 — 2026-11-27
 
 - Tabs are now Today/Entries, Search, Stats, Archive, Settings. The separate Today tab is gone: writing today's entry is

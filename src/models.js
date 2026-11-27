@@ -30,7 +30,9 @@ const text = value => typeof value === 'string' ? value.slice(0, 1000) : typeof 
 // Only display metadata is passed on; server paths, sources and options stay on the server side.
 const describeModel = model => ({ id: model.id, name: text(model.name), index: Number.isFinite(model.index) ? model.index : undefined, purpose: text(model.purpose),
   label: text(model.label), quant: text(model.quant), size: text(model.size), notes: text(model.notes), maxContext: Number.isFinite(model.max_context) ? model.max_context : undefined,
-  default: model.default === true, ready: model.downloaded !== false && model.available !== false });
+  default: model.default === true, ready: model.downloaded !== false && model.available !== false,
+  // Models that accept images (and possibly video) say so with `vision: true` (or `multimodal: true`).
+  vision: model.vision === true || model.multimodal === true });
 
 // Ready models (server default first, then by index) and models listed but not installed (by index).
 export async function listModelCatalog(settings, fetcher = fetch) {
@@ -56,15 +58,25 @@ export async function testModel(settings, modelId, fetcher = fetch) {
   if (typeof data?.reply !== 'string') throw new Error('Model API returned no text in its reply field.');
   return { modelId, reply: stripReasoning(data.reply).slice(0, 600) || '(only hidden reasoning was returned)', ms: Date.now() - started };
 }
-/** Generic completion for upcoming features: { system, prompt, modelId? } -> { reply, modelUsed }. Not used by the journal yet. */
-export async function complete(settings, { system = '', prompt, modelId } = {}, fetcher = fetch) {
-  if (typeof prompt !== 'string' || !prompt.trim()) throw new Error('Nothing to send to the model.');
+/** The model that requests go to: the chosen one, else the server default. */
+export async function resolveModel(settings, fetcher = fetch, modelId) {
   const models = await listModels(settings, fetcher);
   if (!models.length) throw new Error('No available models were returned by the model API.');
   const requested = modelId || settings.modelId;
   const model = requested ? models.find(item => item.id === requested) : models[0];
   if (!model) throw new Error('The selected model is unavailable. Refresh models in Settings and choose another.');
-  const data = await call(settings, '/api/complete', { method: 'POST', body: JSON.stringify({ model: model.id, system_prompt: system, prompt }) }, fetcher);
+  return model;
+}
+
+/**
+ * One completion: { system, prompt, media?, model? } -> { reply, modelUsed }. `media` ([{ type: mime, data: base64 }])
+ * is sent only to models that list `vision: true`. Pass `model` (from resolveModel) to skip listing models again.
+ */
+export async function complete(settings, { system = '', prompt, modelId, media, model } = {}, fetcher = fetch) {
+  if (typeof prompt !== 'string' || !prompt.trim()) throw new Error('Nothing to send to the model.');
+  model ||= await resolveModel(settings, fetcher, modelId);
+  const request = { model: model.id, system_prompt: system, prompt, ...(media?.length && model.vision ? { media } : {}) };
+  const data = await call(settings, '/api/complete', { method: 'POST', body: JSON.stringify(request) }, fetcher);
   if (typeof data?.reply !== 'string' || !data.reply.trim()) throw new Error('Model API returned no text in its reply field.');
   if (data.reply.length > 150000) throw new Error('Model reply is too large.');
   const reply = stripReasoning(data.reply);

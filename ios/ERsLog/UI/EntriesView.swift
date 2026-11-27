@@ -23,11 +23,25 @@ struct EntriesView: View {
                 && (model.dayFilter == nil || entry.day == model.dayFilter)
         }
     }
-    private var groups: [(String, [Entry])] {
-        var result: [(String, [Entry])] = []
-        for entry in filtered.prefix(shown) {
-            let key = Domain.monthKey(entry.day)
-            if result.last?.0 == key { result[result.count - 1].1.append(entry) } else { result.append((key, [entry])) }
+    /// A post in the feed: an entry, or a weekly summary posted at the end of its week (only in "All", not for one day).
+    enum Item: Identifiable {
+        case entry(Entry), week(PeriodSummary)
+        var id: String { switch self { case .entry(let entry): entry.id; case .week(let summary): summary.id } }
+        var day: String { switch self { case .entry(let entry): entry.day; case .week(let summary): summary.end } }
+        var isWeek: Bool { if case .week = self { return true }; return false }
+    }
+    private var items: [Item] {
+        let posts = filtered.map(Item.entry)
+        guard filter == .all, model.dayFilter == nil else { return posts }
+        return (posts + model.summaries.map(Item.week)).enumerated().sorted { a, b in
+            a.element.day != b.element.day ? a.element.day > b.element.day : a.element.isWeek != b.element.isWeek ? a.element.isWeek : a.offset < b.offset
+        }.map(\.element)
+    }
+    private var groups: [(String, [Item])] {
+        var result: [(String, [Item])] = []
+        for item in items.prefix(shown) {
+            let key = Domain.monthKey(item.day)
+            if result.last?.0 == key { result[result.count - 1].1.append(item) } else { result.append((key, [item])) }
         }
         return result
     }
@@ -47,21 +61,17 @@ struct EntriesView: View {
                     HStack { Text("Showing \(Domain.formatDay(day))").font(Fonts.text(14)); Button("Show all days") { model.dayFilter = nil }.font(Fonts.text(14)).foregroundStyle(palette.accentInk) }
                 }
                 if filtered.isEmpty { empty }
-                ForEach(groups, id: \.0) { key, entries in
+                ForEach(groups, id: \.0) { key, items in
                     Eyebrow(Domain.formatMonth(key)).padding(.top, 8)
-                    ForEach(entries) { entry in
-                        PostCard(entry: entry)
-                            // The post's bottom edge in the feed's coordinate space.
-                            .background(GeometryReader { proxy in Color.clear.preference(key: PostOffsets.self, value: [entry.id: proxy.frame(in: .named("feed")).maxY - 90]) })
-                            .contextMenu {
-                                Button { model.open(entry) } label: { Label("Open", systemImage: "pencil") }
-                                Button { model.toggleStar(entry) } label: { Label(entry.starred ? "Unstar" : "Star", systemImage: "star") }
-                                Button(role: .destructive) { model.archive(entry.id) } label: { Label("Archive", systemImage: "archivebox") }
-                            }
+                    ForEach(items) { item in
+                        switch item {
+                        case .week(let summary): WeekPostCard(summary: summary)
+                        case .entry(let entry): post(entry)
+                        }
                     }
                 }
-                if filtered.count > shown {
-                    Button("Show more (\(filtered.count - shown) left)") { shown += 20 }.themedButton().frame(maxWidth: .infinity)
+                if items.count > shown {
+                    Button("Show more (\(items.count - shown) left)") { shown += 20 }.themedButton().frame(maxWidth: .infinity)
                 }
             }
             .padding(sizeClass == .regular ? 24 : 16)
@@ -81,6 +91,17 @@ struct EntriesView: View {
         }
     }
 
+    private func post(_ entry: Entry) -> some View {
+        PostCard(entry: entry)
+            // The post's bottom edge in the feed's coordinate space.
+            .background(GeometryReader { proxy in Color.clear.preference(key: PostOffsets.self, value: [entry.id: proxy.frame(in: .named("feed")).maxY - 90]) })
+            .contextMenu {
+                Button { model.open(entry) } label: { Label("Open", systemImage: "pencil") }
+                Button { model.toggleStar(entry) } label: { Label(entry.starred ? "Unstar" : "Star", systemImage: "star") }
+                Button(role: .destructive) { model.archive(entry.id) } label: { Label("Archive", systemImage: "archivebox") }
+            }
+    }
+
     private var empty: some View {
         VStack(spacing: 10) {
             if model.live.isEmpty {
@@ -95,5 +116,32 @@ struct EntriesView: View {
         .padding(40)
         .frame(maxWidth: .infinity)
         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(palette.line, style: StrokeStyle(lineWidth: 1, dash: [5, 4])))
+    }
+}
+
+/// A weekly summary made by your model, posted to the feed when the week is over.
+struct WeekPostCard: View {
+    @EnvironmentObject private var model: AppModel
+    @Environment(\.palette) private var palette
+    let summary: PeriodSummary
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Label("Week in review", systemImage: "sparkles").font(Fonts.mono(11, bold: true)).foregroundStyle(palette.emphasis)
+                    .padding(.horizontal, 10).padding(.vertical, 4).background(palette.highlight, in: Capsule())
+                Text(Summaries.weekLabel(start: summary.start, end: summary.end)).font(Fonts.mono(12)).foregroundStyle(palette.muted)
+                Spacer()
+                Button { model.hideSummary(summary) } label: { Image(systemName: "xmark") }.buttonStyle(IconButtonStyle()).accessibilityLabel("Remove from feed")
+            }
+            MarkdownText(text: summary.text)
+            Text("Summarized by \(summary.model.isEmpty ? "your model" : summary.model) from \(summary.entryCount) entr\(summary.entryCount == 1 ? "y" : "ies").")
+                .font(Fonts.text(12)).foregroundStyle(palette.muted)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .card(palette, radius: 12, border: palette.highlightLine)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Weekly summary, \(Summaries.weekLabel(start: summary.start, end: summary.end))")
     }
 }

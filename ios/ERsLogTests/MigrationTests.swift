@@ -23,6 +23,19 @@ final class MigrationTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: store.mediaURL(web.media[0]).path))
         XCTAssertTrue(web.starred)
         XCTAssertEqual(web.prompt, "What surprised you today?")
+        // Version 3: place and weather, the AI note and the weekly summary come along.
+        XCTAssertEqual(web.place, "Lisbon")
+        XCTAssertEqual(web.latitude, 38.72226)
+        XCTAssertEqual(web.weather, "rainy")
+        XCTAssertEqual(web.temperature, 14)
+        XCTAssertEqual(summary.notesAdded, 1)
+        XCTAssertEqual(summary.summariesAdded, 1)
+        XCTAssertEqual(try store.note(web.id)?.media.first?.text, "A grey window.")
+        let week = try store.summaries(journal: Domain.journalId("My Journal")).first
+        XCTAssertEqual([week?.period, week?.start, week?.end], ["week", "2026-11-23", "2026-11-29"])
+        XCTAssertFalse(store.settings().autoSummaries)
+        XCTAssertEqual(store.settings().askBudget, 4000)
+        XCTAssertEqual(store.settings().weekSystem, "Web weekly prompt")
         let travel = try store.entries(journal: Domain.journalId("Travel"))
         XCTAssertEqual(travel.first { $0.body.hasPrefix("Lisbon") }?.media.first?.duration, 42)
         XCTAssertEqual(travel.filter { $0.kind == .long }.count, 1)
@@ -111,8 +124,13 @@ final class MigrationTests: XCTestCase {
         guard let path = ProcessInfo.processInfo.environment["ERSLOG_EXPORT_PATH"] else { throw XCTSkip("ERSLOG_EXPORT_PATH not set") }
         let store = try Store(path: ":memory:")
         var fields = EntryFields(day: "2026-11-27"); fields.body = "Written on iOS. #ios"; fields.mood = 5
-        let entry = try store.createEntry(journal: try store.selectedJournalId(), fields)
+        fields.place = "Cascais"; fields.latitude = 38.69; fields.longitude = -9.42; fields.weather = "windy"; fields.temperature = 15
+        let journalId = try store.selectedJournalId()
+        let entry = try store.createEntry(journal: journalId, fields)
         _ = try store.addMedia(entry.id, data: MediaTests.mp4(30))
+        try store.put(EntryNote(entryId: entry.id, summary: "Made on iOS.", tags: ["ios"], media: [], source: Summaries.noteSource(entry), model: "Apple on-device model", createdAt: Clock.now()))
+        try store.put(PeriodSummary(id: Store.summaryId("day", journalId: journalId, start: "2026-11-27"), journalId: journalId, period: "day", start: "2026-11-27", end: "2026-11-27",
+                                    text: "A windy day.", entryCount: 1, source: "00000000", model: "Apple on-device model", hidden: false, createdAt: Clock.now()))
         try Migration.export(store).write(to: URL(fileURLWithPath: path))
     }
 }

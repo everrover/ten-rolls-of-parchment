@@ -10,12 +10,13 @@
   Keep the one-time move from `parchment.sqlite` and the `parchment-*` preference fallbacks.
 - Parity: `lib/domain.js` ↔ `ios/ERsLog/Core/Domain.swift`, `src/store.js` ↔ `Core/Store.swift`, `src/migration.js` ↔
   `Data/Migration.swift`, `src/media.js` ↔ `Data/Media.swift`, `src/ask.js` + `components/command-bar.js` (parseCommand) ↔
-  `Services/Ask.swift`, `src/share.js` ↔ `Services/Share.swift`, `src/defaults.js` prompts ↔ `AskPrompts`/`SharePrompts`
-  in `Core/Models.swift`, `styles/tokens.css` + `lib/accents.js` ↔ `Core/Theme.swift`, `components/brand.js` paths ↔
+  `Services/Ask.swift`, `src/summaries.js` + `src/summarizer.js` ↔ `Services/Summaries.swift`, `src/share.js` ↔
+  `Services/Share.swift`, `src/defaults.js` prompts ↔ `AskPrompts`/`SharePrompts`/`SummaryPrompts` in `Core/Models.swift`, `styles/tokens.css` + `lib/accents.js` ↔ `Core/Theme.swift`, `components/brand.js` paths ↔
   `UI/Brand.swift` + `ios/scripts/make-icon.swift`. Change both sides together; keep the pinned test values identical.
 - Prompts live only in `shared/prompts.json` (bundled into iOS). Reordering changes which prompt each day gets.
-- Backup ZIP: `manifest.json` + `erslog.json` + optional `media/<id>.<ext>`, application `ERsLog`, format `erslog` v2.
-  Legacy `TenRollsOfParchment`/`parchment`/`parchment.json` (v1 and v2) must keep importing. Validate everything before
+- Backup ZIP: `manifest.json` + `erslog.json` (journals, entries, notes, summaries, settings) + optional
+  `media/<id>.<ext>`, application `ERsLog`, format `erslog` v3; v2 must keep importing. Legacy
+  `TenRollsOfParchment`/`parchment`/`parchment.json` (v1 and v2) must keep importing. Validate everything before
   one write transaction; merge by id with newer `updatedAt` winning. Credentials only with explicit opt-in. Regenerate
   the iOS fixture with `node scripts/make-ios-fixture.js` when the format changes.
 - CSP: no inline styles or scripts in the web app (use classes; `style` props break production). Keep the localhost and
@@ -25,9 +26,16 @@
   320 while media is attached.
 - Tabs, in order: Today/Entries (the feed; "Today" + sun while the top post is from today, else "Entries" + book), Search,
   Stats, Archive, Settings. There is no separate Today view: writing today's entry is the normal new-entry/edit flow.
-- The editor has no prompts, no AI and no word lookup (the OS provides lookup). Prompts (`/prompt`) and AI questions
-  (`/ask …`, `?…`, Ask AI) live in the Search tab; sharing (with optional AI drafts) is on feed posts.
-  AI runs only on an explicit user action. Never post anything automatically.
+- The editor has no prompts, no AI writing help and no word lookup (the OS provides lookup); its menu only *views* AI
+  notes. Prompts (`/prompt`) and the Ask AI chat (`/ask …`, `?…`, Ask AI) live in the Search tab; sharing (with optional
+  AI drafts) is on feed posts. Ask AI and share drafts run only on an explicit user action. AI notes and daily/weekly
+  summaries may run in the background only while `autoSummaries` is on and a model is available. Never post anything
+  outside the app; the weekly summary goes only to the in-app feed (summaries table, never an entry, never in stats).
+- Ask AI scope: default last 7 days, max 24 entries; filters parsed from the question (ranges, `mood:`, `weather:`,
+  `place:`, #tags); follow-ups inherit the scope. Context = newest entries in full, then weekly/daily summaries (no
+  attribute filters) or AI notes, within the budget. Summary ids are `day|week:<journalId>:<start>`; weeks start Monday.
+- Geo-tag: `place`, `latitude`/`longitude` (both or neither), `weather` (WEATHER ids ↔ `Weather`), whole-°C
+  `temperature`. Location only on user action or the per-device opt-in; weather is never fetched. Maps/trips are roadmap.
 - Daily goal is one of 250, 320, 640, 1000 words (`GOAL_OPTIONS` ↔ `Settings.goalOptions`); other stored values fall
   back to 250 and are ignored on import. Goal/streak views appear only on the Stats tab.
 - Settings are numbered, collapsible sections with one open at a time on both platforms.

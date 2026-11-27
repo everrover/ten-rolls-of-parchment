@@ -64,6 +64,15 @@ struct RootView: View {
             }
         }
         .task { if locked { unlock() } }
+        // Summaries: make what is due (AI notes, daily and weekly summaries) while the app is open — on launch, when it
+        // comes back, and every 15 minutes. Nothing runs while automatic summaries are off or no model is available.
+        .task(id: scenePhase == .active) {
+            guard scenePhase == .active else { return }
+            while !Task.isCancelled {
+                await model.runSummaries()
+                try? await Task.sleep(for: .seconds(15 * 60))
+            }
+        }
         .onOpenURL { url in
             // erslog://today, erslog://entries, erslog://stats, erslog://entry/<id>
             guard url.scheme == "erslog" else { return }

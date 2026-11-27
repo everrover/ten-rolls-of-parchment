@@ -7,7 +7,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Store, journalIdOf } from '../src/store.js';
 import { createApi } from '../src/api.js';
-import { selectAskEntries, askPrompt, askTerms } from '../src/ask.js';
+import { parseAskFilters, followUpFilters, askContext, askPrompt, scopeLabel, askBudget, historyText } from '../src/ask.js';
+import { pendingWork, noteSource, periodSource, parseNoteReply, weekLabel } from '../src/summaries.js';
+import { videoFits } from '../src/summarizer.js';
 import { videoDuration, sniff } from '../src/media.js';
 import { sharePrompt } from '../src/share.js';
 import { DEFAULT_SETTINGS } from '../src/defaults.js';
@@ -153,32 +155,165 @@ test('share drafts: short entries only, per-platform prompts, quotes cleaned', a
   assert.match(custom.prompt, /Note:\nHi$/);
 });
 
-test('Ask AI: picks matching entries (newest first if none match) and asks the model', async () => {
+test('Ask AI filters: ranges, mood, weather, place and #tags (pinned for Ask.swift)', () => {
+  const today = '2026-11-27';
+  const parse = text => parseAskFilters(text, today);
+  assert.deepEqual(parse('What made me happy?').filters, { from: null, to: null, range: '', moods: [], weather: [], place: '', tags: [] });
+  assert.equal(scopeLabel(parse('What made me happy?').filters), 'Last 7 days (up to 24 entries)');
+  const wide = parse('What did I do in the last 3 months mood:great,good weather:rain place:"New York" #Travel?');
+  assert.equal(wide.question, 'What did I do in the last 3 months #Travel?');
+  assert.deepEqual([wide.filters.from, wide.filters.to, wide.filters.range], ['2026-08-30', today, 'last 3 months']);
+  assert.deepEqual([wide.filters.moods, wide.filters.weather, wide.filters.place, wide.filters.tags], [[5, 4], ['rainy'], 'new york', ['travel']]);
+  assert.equal(scopeLabel(wide.filters), 'Last 3 months · mood: great, good · rainy · new york · #travel');
+  assert.deepEqual([parse('how was last week').filters.from, parse('this week?').filters.from, parse('this month').filters.from, parse('this year').filters.from], ['2026-11-21', '2026-11-23', '2026-11-01', '2026-01-01']);
+  assert.deepEqual([parse('trips in 2025').filters.from, parse('trips in 2025').filters.to], ['2025-01-01', '2025-12-31']);
+  assert.deepEqual([parse('yesterday?').filters.from, parse('last 2 years').filters.from], ['2026-11-26', '2024-11-28']);
+  assert.equal(scopeLabel(parse('#work').filters), 'All time · #work');
+  // Follow-ups keep the conversation's scope.
+  const month = parse('this month').filters;
+  assert.equal(scopeLabel(followUpFilters(parse('why?').filters, month)), 'This month');
+  assert.equal(scopeLabel(followUpFilters(parse('and weather:rainy').filters, month)), 'This month · rainy');
+  assert.equal(scopeLabel(followUpFilters(parse('in 2025 then?').filters, month)), '2025');
+  assert.equal(followUpFilters(month, null), month);
+  assert.equal(askBudget(0, 8192), 16384);
+  assert.equal(askBudget(0, undefined), 8000);
+  assert.equal(askBudget(4000, 8192), 4000);
+  assert.equal(historyText([{ question: 'a', answer: 'b' }, { question: 'c', answer: 'd' }], 20), 'User: c\nAssistant: d');
+});
+
+test('Ask AI context: newest in full, older through weekly/daily summaries or notes, within the budget', () => {
+  const entry = (day, body, extra = {}) => ({ id: `${day}-${body.length}`, day, body, mood: null, tags: [], media: [], archived: false, createdAt: `${day}T10:00:00.000Z`, updatedAt: `${day}T10:00:00.000Z`, ...extra });
+  const today = '2026-11-27';
+  const entries = [entry('2026-11-27', 'Today '.repeat(100)), entry('2026-11-26', 'Market day'), entry('2026-11-18', 'Rainy walk', { weather: 'rainy' }), entry('2026-11-17', 'Work'), entry('2026-11-10', 'Old'), entry('2026-11-01', 'Older', { archived: true })];
+  // Default scope: the last 7 days only.
+  const recent = askContext({ entries, filters: parseAskFilters('hi', today).filters, today, budget: 8000 });
+  assert.deepEqual([recent.coverage.entries, recent.coverage.full], [2, 2]);
+  const summaries = [{ period: 'week', start: '2026-11-16', end: '2026-11-22', text: 'A wet week.' }, { period: 'day', start: '2026-11-10', end: '2026-11-10', text: 'An old day.' }];
+  const notes = new Map([['2026-11-26-10', { summary: 'Bought figs.', media: [{ text: 'Not described.', described: false }] }]]);
+  const wide = askContext({ entries, notes, summaries, filters: parseAskFilters('last month', today).filters, today, budget: 1000 });
+  assert.deepEqual(wide.coverage, { entries: 5, full: 1, notes: 1, days: 1, weeks: 1, omitted: 0 });
+  assert.match(wide.blocks[1], /AI note\]\nBought figs\.$/);
+  assert.match(wide.blocks[2], /weekly summary of 2 entries\]\nA wet week\./);
+  assert.match(wide.blocks[3], /daily summary of 1 entry\]\nAn old day\./);
+  // A weather filter can't use summaries (they mix weathers): notes or excerpts instead.
+  const wet = askContext({ entries, summaries, filters: parseAskFilters('weather:rainy last month', today).filters, today, budget: 8000 });
+  assert.deepEqual([wet.coverage.entries, wet.coverage.full, wet.sources[0].day], [1, 1, '2026-11-18']);
+  const tight = askContext({ entries, summaries: [], filters: parseAskFilters('this month', today).filters, today, budget: 700 });
+  assert.ok(tight.coverage.omitted > 0 && tight.used <= 700 + 700);
+  const prompt = askPrompt(wide, { question: 'How was it?', scope: 'Last month', history: [{ question: 'Hi', answer: 'Hello' }], budget: 1000 });
+  assert.match(prompt, /Scope: Last month · 5 entries\.\n\nConversation so far:\nUser: Hi\nAssistant: Hello\n\nQuestion: How was it\?$/);
+});
+
+test('Ask AI chat: model required, filters and history reach the model, sources come back', async () => {
   const sent = [];
   const fetcher = async (url, options) => {
-    if (url.endsWith('/api/models')) return Response.json([{ id: 'm', default: true }]);
+    if (url.endsWith('/api/models')) return Response.json([{ id: 'm', default: true, max_context: 4096 }]);
     sent.push(JSON.parse(options.body));
     return Response.json({ reply: '<think>…</think>You felt calm on 26 November.' });
   };
   const { api, store } = setup(fetcher);
-  const one = await newEntry(api, { day: '2026-11-26', body: 'Coffee by the window, felt calm. #rain', mood: 4 });
-  await newEntry(api, { day: '2026-11-25', body: 'Busy day at work, meetings.' });
-  assert.equal((await call(api, 'POST', '/api/ask', { question: 'When was I calm?' })).status, 400, 'needs a model');
+  const one = await newEntry(api, { day: '2026-11-26', body: 'Coffee by the window, felt calm. #rain', mood: 4, place: 'Lisbon', weather: 'rainy', temperature: 14 });
+  await newEntry(api, { day: '2026-11-10', body: 'Busy day at work, meetings.' });
+  assert.equal((await call(api, 'POST', '/api/ask', { question: 'When was I calm?', today: '2026-11-27' })).status, 400, 'needs a model');
   await call(api, 'POST', '/api/model/connect', { modelUrl: 'http://127.0.0.1:8000', modelToken: 't' });
-  const result = await call(api, 'POST', '/api/ask', { question: 'When was I calm?' });
+  const result = await call(api, 'POST', '/api/ask', { question: 'When was I calm?', today: '2026-11-27', history: [{ question: 'Hi', answer: 'Hello there' }] });
   assert.equal(result.data.answer, 'You felt calm on 26 November.');
   assert.deepEqual(result.data.entries.map(entry => entry.id), [one.id]);
+  assert.equal(result.data.scope, 'Last 7 days (up to 24 entries)');
   assert.equal(sent[0].system_prompt, store.settings().askSystem);
-  assert.match(sent[0].prompt, /\[Thursday,? 26 November 2026 · mood: good\]\nCoffee by the window, felt calm\. #rain/);
-  assert.match(sent[0].prompt, /Question: When was I calm\?$/);
+  assert.match(sent[0].prompt, /\[Thursday,? 26 November 2026 · mood: good · Lisbon · rainy 14°C\]\nCoffee by the window, felt calm\. #rain/);
+  assert.match(sent[0].prompt, /User: Hi\nAssistant: Hello there\n\nQuestion: When was I calm\?$/);
   assert.doesNotMatch(sent[0].prompt, /meetings/);
+  const wider = await call(api, 'POST', '/api/ask', { question: 'What happened this month mood:okay?', today: '2026-11-27' });
+  assert.equal(wider.data.scope, 'This month · mood: okay');
+  const follow = await call(api, 'POST', '/api/ask', { question: 'and #rain?', today: '2026-11-27', history: [{ question: 'What happened this month mood:okay?', answer: 'Nothing.' }] });
+  assert.equal(follow.data.scope, 'This month · #rain');
+  sent.pop();
+  assert.deepEqual(wider.data.entries, []);
+  assert.match(sent[1].prompt, /\(no entries in this scope\)[\s\S]*Question: What happened this month$/);
   assert.equal((await call(api, 'POST', '/api/ask', { question: '  ' })).status, 400);
-  // No matching words: the newest entries are used, within the budget.
-  assert.deepEqual(askTerms('What did I do?'), []);
-  const entries = store.entries(store.selectedJournalId());
-  assert.equal(selectAskEntries(entries, 'What did I do?').length, 2);
-  assert.equal(selectAskEntries(entries, 'What did I do?', 10).length, 1);
-  assert.match(askPrompt([], 'Hi?'), /\(no entries yet\)/);
+  assert.equal((await call(api, 'POST', '/api/ask', { question: 'x', history: [{ question: 1 }] })).status, 400);
+});
+
+test('place and weather: validated, searchable in Ask filters, kept on update', async () => {
+  const { api } = setup();
+  const entry = await newEntry(api, { place: '  Porto  ', latitude: 41.15, longitude: -8.61, weather: 'sunny', temperature: 21 });
+  assert.deepEqual([entry.place, entry.latitude, entry.weather, entry.temperature], ['Porto', 41.15, 'sunny', 21]);
+  assert.equal((await call(api, 'PATCH', `/api/entries/${entry.id}`, { weather: 'hail' })).status, 400);
+  assert.equal((await call(api, 'PATCH', `/api/entries/${entry.id}`, { latitude: 10 })).status, 400);
+  assert.equal((await call(api, 'PATCH', `/api/entries/${entry.id}`, { temperature: 21.5 })).status, 400);
+  const updated = (await call(api, 'PATCH', `/api/entries/${entry.id}`, { body: 'Changed' })).data.entry;
+  assert.deepEqual([updated.place, updated.longitude, updated.weather], ['Porto', -8.61, 'sunny']);
+  assert.equal((await call(api, 'PATCH', `/api/entries/${entry.id}`, { place: '', latitude: null, longitude: null })).data.entry.place, null);
+});
+
+test('summaries: due work, notes with per-photo descriptions, daily and weekly summaries, feed and hiding', async () => {
+  const sent = [];
+  let vision = true;
+  const fetcher = async (url, options) => {
+    if (url.endsWith('/api/models')) return Response.json([{ id: 'v', default: true, vision, max_context: 8192 }]);
+    const request = JSON.parse(options.body);
+    sent.push(request);
+    if (request.media) return Response.json({ reply: 'A bowl of figs on a table.' });
+    if (request.system_prompt.startsWith('You write private notes')) return Response.json({ reply: 'Summary: You bought figs.\nTags: Market, food, #figs' });
+    return Response.json({ reply: request.system_prompt.includes('weekly') ? 'A good week.\nHighlights:\n1. Mon: figs\n2. Tue\n3. Wed' : 'A calm day.' });
+  };
+  const { api, store } = setup(fetcher);
+  const today = '2026-11-27';
+  const market = await newEntry(api, { day: '2026-11-23', body: 'Market #food' });
+  await call(api, 'POST', `/api/entries/${market.id}/media`, jpeg());
+  await newEntry(api, { day: '2026-11-24', body: 'Quiet' });
+  await newEntry(api, { day: '2026-11-27', body: 'Today' });
+  await newEntry(api, { day: '2026-10-01', body: 'Too old for automatic notes' });
+  const journalId = store.selectedJournalId();
+  const jobs = pendingWork(store.entries(journalId), new Map(), new Map(), today);
+  assert.deepEqual(jobs.map(job => `${job.kind}:${job.entryId ? store.entry(job.entryId).day : job.start}`), ['note:2026-11-23', 'note:2026-11-24', 'note:2026-11-27', 'day:2026-11-23', 'day:2026-11-24']);
+  assert.equal((await call(api, 'POST', '/api/summaries/run', { today })).data.reason, 'Connect a model in Settings to make summaries.');
+  await call(api, 'POST', '/api/model/connect', { modelUrl: 'http://127.0.0.1:8000', modelToken: 't' });
+  const run = (await call(api, 'POST', '/api/summaries/run', { today })).data;
+  assert.deepEqual([run.done, run.pending], [5, 0]);
+  const photoCall = sent.find(request => request.media);
+  assert.equal(photoCall.media[0].type, 'image/jpeg');
+  assert.match(sent[1].prompt, /Media:\n- Photo 1: A bowl of figs on a table\./);
+  const note = (await call(api, 'GET', `/api/entries/${market.id}/notes`)).data.note;
+  assert.deepEqual([note.summary, note.tags, note.media[0].described, note.stale], ['You bought figs.', ['market', 'food', 'figs'], true, false]);
+  assert.equal(store.summary(`day:${journalId}:2026-11-23`).text, 'A calm day.');
+  // Next week: the finished week gets its summary, posted to the feed.
+  const later = (await call(api, 'POST', '/api/summaries/run', { today: '2026-11-30' })).data;
+  assert.equal(later.summaries.length, 1);
+  assert.deepEqual([later.summaries[0].start, later.summaries[0].end, later.summaries[0].entryCount], ['2026-11-23', '2026-11-29', 3]);
+  assert.match(sent.at(-1).prompt, /Daily summaries:\n.*A calm day\./);
+  assert.equal((await call(api, 'GET', '/api/state')).data.summaries.length, 1);
+  assert.deepEqual((await call(api, 'POST', '/api/summaries/hide', { id: later.summaries[0].id })).data.summaries, []);
+  assert.equal(store.summary(later.summaries[0].id).hidden, true);
+  // Editing makes the note stale; it is remade on request. Without vision, media is not sent.
+  vision = false;
+  await call(api, 'PATCH', `/api/entries/${market.id}`, { body: 'Market and #food' });
+  assert.equal((await call(api, 'GET', `/api/entries/${market.id}/notes`)).data.note.stale, true);
+  const count = sent.length;
+  const remade = (await call(api, 'POST', `/api/entries/${market.id}/notes`)).data.note;
+  assert.deepEqual([remade.stale, remade.media[0].described, sent.length - count], [false, false, 1]);
+  // Off: nothing runs unless asked.
+  await call(api, 'PATCH', '/api/settings', { autoSummaries: false });
+  assert.equal((await call(api, 'POST', '/api/summaries/run', { today })).data.reason, 'Automatic summaries are off.');
+  // Archiving every entry of a day drops its summary.
+  const quiet = store.entries(journalId).find(entry => entry.day === '2026-11-24');
+  await call(api, 'PATCH', `/api/entries/${quiet.id}`, { archived: true });
+  await call(api, 'POST', '/api/summaries/run', { today, manual: true });
+  assert.equal(store.summary(`day:${journalId}:2026-11-24`), null);
+});
+
+test('summary helpers (pinned for Summaries.swift)', () => {
+  const entry = { id: 'a', body: 'Hi', mood: 4, place: 'Porto', weather: 'sunny', temperature: 21, media: [{ id: 'm1' }], updatedAt: '2026-11-27T10:00:00.000Z' };
+  assert.equal(noteSource(entry), '1f91d2ad');
+  assert.equal(periodSource([entry, { ...entry, id: '0' }]), '9d20b142');
+  assert.deepEqual(parseNoteReply('**Summary:** A walk.\nTags: Sea, #long walk'), { summary: 'A walk.', tags: ['sea', 'long-walk'] });
+  assert.deepEqual(parseNoteReply('Just text'), { summary: 'Just text', tags: [] });
+  assert.equal(weekLabel('2026-11-23', '2026-11-29'), '23–29 November 2026');
+  assert.equal(weekLabel('2026-11-30', '2026-12-06'), '30 November – 6 December 2026');
+  assert.equal(videoFits(9000, 8192), true);
+  assert.equal(videoFits(30000, 8192), false);
+  assert.equal(videoFits(10, undefined), false);
 });
 
 test('backup v2 round trip carries media; newer edits win; media-less backups keep local files', async () => {
@@ -191,7 +326,7 @@ test('backup v2 round trip carries media; newer edits win; media-less backups ke
   assert.equal(Object.keys(files).filter(name => name.startsWith('media/')).length, 1);
   assert.equal(JSON.parse(strFromU8(files['erslog.json'])).settings.modelToken, undefined);
   const manifest = JSON.parse(strFromU8(files['manifest.json']));
-  assert.deepEqual([manifest.application, manifest.format, manifest.version], ['ERsLog', 'erslog', 2]);
+  assert.deepEqual([manifest.application, manifest.format, manifest.version], ['ERsLog', 'erslog', 3]);
 
   const first = (await call(two.api, 'POST', '/api/import?settings=1', zip, { 'content-type': 'application/zip' })).data.summary;
   assert.equal(first.entriesAdded, 1);
@@ -209,6 +344,33 @@ test('backup v2 round trip carries media; newer edits win; media-less backups ke
   assert.equal(merged.entriesUpdated, 1);
   assert.equal(one.store.entry(entry.id).body, 'v2 from the other device #sea');
   assert.equal(one.store.entry(entry.id).media.length, 1, 'local photo kept');
+});
+
+test('backup v3 carries place, weather, AI notes and summaries; the newer copy wins', async () => {
+  const one = setup(), two = setup();
+  const entry = await newEntry(one.api, { day: '2026-11-24', body: 'Rain #walk', place: 'Porto', latitude: 41.15, longitude: -8.61, weather: 'rainy', temperature: 12 });
+  const journalId = one.store.selectedJournalId();
+  one.store.putNote({ entryId: entry.id, summary: 'A wet walk.', tags: ['walk'], media: [], source: 'aaaa0000', model: 'm', createdAt: '2026-11-24T20:00:00.000Z' });
+  one.store.putSummary({ id: `week:${journalId}:2026-11-23`, journalId, period: 'week', start: '2026-11-23', end: '2026-11-29', text: 'Wet week.', entryCount: 1, source: 'bbbb0000', model: 'm', hidden: true, createdAt: '2026-11-30T08:00:00.000Z' });
+  await call(one.api, 'PATCH', '/api/settings', { askBudget: 16000, autoSummaries: false });
+  const zip = (await call(one.api, 'GET', '/api/export')).data;
+  const payload = JSON.parse(strFromU8(unzipSync(zip)['erslog.json']));
+  assert.deepEqual([payload.notes.length, payload.summaries.length, payload.settings.askBudget], [1, 1, 16000]);
+  const summary = (await call(two.api, 'POST', '/api/import?settings=1', zip, { 'content-type': 'application/zip' })).data.summary;
+  assert.deepEqual([summary.notesAdded, summary.summariesAdded], [1, 1]);
+  const copy = two.store.entry(entry.id);
+  assert.deepEqual([copy.place, copy.latitude, copy.weather, copy.temperature], ['Porto', 41.15, 'rainy', 12]);
+  assert.equal(two.store.note(entry.id).summary, 'A wet walk.');
+  assert.equal(two.store.summary(`week:${journalId}:2026-11-23`).hidden, true);
+  assert.deepEqual([two.store.settings().askBudget, two.store.settings().autoSummaries], [16000, false]);
+  const again = (await call(two.api, 'POST', '/api/import', zip, { 'content-type': 'application/zip' })).data.summary;
+  assert.deepEqual([again.notesAdded, again.summariesAdded], [0, 0]);
+  // A forged summary id is rejected before anything is written.
+  const files = unzipSync(zip);
+  const forged = JSON.parse(strFromU8(files['erslog.json']));
+  forged.summaries[0].start = '2026-11-24';
+  files['erslog.json'] = strToU8(JSON.stringify(forged));
+  assert.equal((await call(setup().api, 'POST', '/api/import', zipSync(files), { 'content-type': 'application/zip' })).status, 400);
 });
 
 test('backup import: pre-rename version 1 files fold titles and tags into the text; forged files are rejected before writing', async () => {
@@ -248,7 +410,7 @@ test('a schema 1 database migrates: titles and tags fold into the text, the titl
   const entry = store.entry('44444444-4444-4444-8444-444444444444');
   assert.equal(entry.body, 'Snow\n\nIt snowed.\n\n#winter');
   assert.deepEqual(entry.tags, ['winter']);
-  assert.equal(store.meta('schemaVersion'), 2);
+  assert.equal(store.meta('schemaVersion'), 3);
   assert.ok(existsSync(`${path}.before-v2.sqlite`));
   assert.ok(!store.db.prepare('PRAGMA table_info(entries)').all().some(column => column.name === 'title'));
 });

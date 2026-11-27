@@ -31,6 +31,8 @@ enum Domain {
         for byte in text.utf8 { hash ^= UInt32(byte); hash = hash &* 0x0100_0193 }
         return hash
     }
+    /// FNV-1a as 8 hex digits: a fingerprint that tells when an AI note or summary is out of date (fnvHex in JS).
+    static func fnvHex(_ text: String) -> String { String(format: "%08x", fnv1a(text)) }
 
     static let prompts: [String] = {
         guard let url = Bundle.main.url(forResource: "prompts", withExtension: "json"),
@@ -128,6 +130,8 @@ enum Domain {
     }
     /// 0 = Sunday, like JavaScript's getUTCDay.
     static func weekday(_ day: String) -> Int { date(day).map { utc.component(.weekday, from: $0) - 1 } ?? 0 }
+    /// The Monday that starts the week containing `day`.
+    static func weekStart(_ day: String) -> String { addDays(day, -((weekday(day) + 6) % 7)) }
     static func formatDay(_ day: String, weekday: Bool = true, year: Bool = true) -> String {
         guard let date = date(day) else { return day }
         let formatter = DateFormatter()
@@ -174,7 +178,7 @@ enum Domain {
     static func matches(_ entry: Entry, query: String) -> Bool {
         let terms = normalize(query).split(separator: " ").map(String.init)
         guard !terms.isEmpty else { return true }
-        let haystack = normalize(([plainText(entry.body), entry.prompt ?? ""] + entry.tags).joined(separator: " "))
+        let haystack = normalize(([plainText(entry.body), entry.prompt ?? "", entry.place ?? ""] + entry.tags).joined(separator: " "))
         return terms.allSatisfy { term in
             term.hasPrefix("#") && term.count > 1 ? entry.tags.contains(String(term.dropFirst())) : haystack.contains(term)
         }
@@ -272,7 +276,7 @@ enum Domain {
     // MARK: Markdown export
 
     static func markdown(_ entry: Entry, journalTitle: String = "") -> String {
-        let meta = [formatDay(entry.day), journalTitle, Mood(rawValue: entry.mood ?? 0).map { "Mood: \($0.label)" } ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
+        let meta = [formatDay(entry.day), journalTitle, Mood(rawValue: entry.mood ?? 0).map { "Mood: \($0.label)" } ?? "", placeLine(entry)].filter { !$0.isEmpty }.joined(separator: " · ")
         let prompt = entry.prompt.map { "> \($0)\n\n" } ?? ""
         return "# \(formatDay(entry.day))\n\n_\(meta)_\n\n\(prompt)\(entry.body.trimmingCharacters(in: .whitespacesAndNewlines))\n"
     }
@@ -298,6 +302,27 @@ func firstLine(_ body: String) -> String {
 struct JournalStats: Equatable {
     var entries = 0, words = 0, streak = 0, longest = 0, todayWords = 0
     var days: [String: Int] = [:]
+}
+
+/// Weather chosen by hand (same ids as WEATHER in lib/domain.js).
+enum Weather: String, CaseIterable, Identifiable {
+    case sunny, partlyCloudy = "partly-cloudy", cloudy, rainy, stormy, snowy, foggy, windy
+    var id: String { rawValue }
+    var label: String { ["Sunny", "Partly cloudy", "Cloudy", "Rainy", "Stormy", "Snowy", "Foggy", "Windy"][Weather.allCases.firstIndex(of: self)!] }
+    var glyph: String { ["☀️", "⛅", "☁️", "🌧️", "⛈️", "❄️", "🌫️", "💨"][Weather.allCases.firstIndex(of: self)!] }
+    var symbol: String { ["sun.max", "cloud.sun", "cloud", "cloud.rain", "cloud.bolt.rain", "snowflake", "cloud.fog", "wind"][Weather.allCases.firstIndex(of: self)!] }
+    static let temperatureRange = -90...60
+}
+
+extension Domain {
+    /// "Lisbon · 🌧️ Rainy 14°" (coordinates when there is no place name); empty when nothing is set.
+    static func placeLine(_ entry: Entry) -> String {
+        let weather = entry.weather.flatMap(Weather.init(rawValue:))
+        var place = entry.place ?? ""
+        if place.isEmpty, let latitude = entry.latitude, let longitude = entry.longitude { place = String(format: "%.3f, %.3f", latitude, longitude) }
+        let sky = [weather.map { "\($0.glyph) \($0.label)" } ?? "", entry.temperature.map { "\($0)°" } ?? ""].filter { !$0.isEmpty }.joined(separator: " ")
+        return [place, sky].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
 }
 
 enum Mood: Int, CaseIterable, Identifiable {

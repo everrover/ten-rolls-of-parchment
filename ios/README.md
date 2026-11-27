@@ -1,6 +1,6 @@
 # ERs Log for iPhone and iPad
 
-A native SwiftUI app (iOS/iPadOS 17+) with the same rules, SQLite schema (version 2)
+A native SwiftUI app (iOS/iPadOS 17+) with the same rules, SQLite schema (version 3)
 and backup format as the web app. It runs entirely on the device and needs no
 server. Product overview and setup: [../README.md](../README.md).
 
@@ -51,8 +51,8 @@ install is a separate app: export a backup from it and import it into ERs Log.
 | `ERsLog/App/` | `ERsLogApp.swift` (entry, lock), `AppModel.swift` (state and actions; counterpart of `components/use-app.js` + `src/api.js`) |
 | `ERsLog/Core/` | `Domain.swift` (mirror of `lib/domain.js`), `Models.swift` (records, settings, AI prompt defaults), `Database.swift`, `Store.swift` (mirror of `src/store.js`), `Theme.swift` (tokens, accents, preferences) |
 | `ERsLog/Data/` | `Zip.swift`, `Migration.swift` (backups, mirror of `src/migration.js`), `Media.swift` (type sniffing, video length, photo/video preparation) |
-| `ERsLog/Services/` | `ModelClient.swift`, `OnDeviceModel.swift` (Apple Foundation Models), `Ask.swift` (Ask AI + search commands), `Share.swift` (share drafts) |
-| `ERsLog/UI/` | `RootView` (tabs, journal menu, lock), `EditorView`, `HashtagTextView`, `EntriesView` (feed), `SearchView` (search, prompts, Ask AI), `MediaCarousel` (+ `PostCard`), `StatsView`, `CaptureView`, `ShareView`, `ArchiveView`, `SettingsView`, `MarkdownText`, `Brand`, `Components` |
+| `ERsLog/Services/` | `ModelClient.swift`, `OnDeviceModel.swift` (Apple Foundation Models), `Ask.swift` (Ask AI chat: filters, context, search commands; mirror of `src/ask.js`), `Summaries.swift` (AI notes, daily/weekly summaries; mirror of `src/summaries.js` + `src/summarizer.js`), `Location.swift` (one-shot location + place name), `Share.swift` (share drafts) |
+| `ERsLog/UI/` | `RootView` (tabs, journal menu, lock), `EditorView` (incl. place and weather), `NotesView` (AI notes), `HashtagTextView`, `EntriesView` (feed + Week in review posts), `SearchView` (search, prompts, Ask AI chat), `MediaCarousel` (+ `PostCard`), `StatsView`, `CaptureView`, `ShareView`, `ArchiveView`, `SettingsView`, `MarkdownText`, `Brand`, `Components` |
 | `../shared/prompts.json` | Daily prompts, bundled as a resource |
 | `ERsLogTests/` | Domain parity, store, media, Ask AI, backups (incl. a web-made fixture and a real Chrome recording) |
 | `scripts/make-icon.swift` | Renders `AppIcon.png` / `AppIcon-Dark.png` |
@@ -64,9 +64,17 @@ install is a separate app: export a backup from it and import it into ERs Log.
   journal menu (logo + name) switches, creates and renames journals; on the feed,
   the camera starts a photo post and the pencil starts a new entry dated today.
 - The editor has no prompts, AI or lookup — select a word and choose **Look Up**
-  for the system dictionary. Prompts and **Ask AI** live in the Search tab
-  (`/prompt`, `/ask …`, `?…`, or the two buttons under the field). Sharing is on
-  each short post in the feed.
+  for the system dictionary. Prompts and the **Ask AI** chat live in the Search tab
+  (`/prompt`, `/ask …`, `?…`, or the two buttons under the field; follow-ups go in
+  the chat's own field). Sharing is on each short post in the feed. The editor's
+  **More** menu has *View AI notes*, *Export as Markdown* and *Archive*.
+- Place and weather: a place field, **Locate** (Core Location, "while using"
+  permission, plus Apple's reverse geocoder for the place name), weather chips and a
+  °C field. *Settings › Writing › Add my location to new entries* tags new drafts.
+- Summaries run while the app is active — on launch, on return, and every 15
+  minutes — when *Summarize automatically* is on and a model is available (server,
+  or the Apple on-device model, which reads text only). Photos are scaled to 1024 px
+  JPEG before they go to a vision model.
 - Settings are numbered, collapsible sections with one open at a time, including
   **Privacy**: Face ID / Touch ID / passcode lock, with the journal covered in the
   app switcher.
@@ -82,8 +90,9 @@ install is a separate app: export a backup from it and import it into ERs Log.
 
 ## Verification
 
-`xcodebuild … test` runs 32 tests (one export test is skipped unless
+`xcodebuild … test` runs 35 tests (one export test is skipped unless
 `TEST_RUNNER_ERSLOG_EXPORT_PATH=/path/out.zip` is set; that file then imports into
-the web app). Checked in the iPhone 17 Pro simulator: editor, feed, search-bar
-prompt and Ask AI with the on-device model, Stats, Settings. Not verified: a
-physical device, Face ID hardware, the real camera.
+the web app). Checked in the iPhone 17 Pro simulator: editor (place/weather row,
+AI notes), feed with Week in review, Ask AI chat with follow-ups and filters, Summarize
+now (against a local mock vision server), Stats, Settings. Not verified: a
+physical device, Face ID hardware, the real camera, Locate with a real GPS fix.

@@ -5,7 +5,7 @@ import FoundationModels
 
 /// Apple's built-in language model (the Foundation Models framework, iOS 26+ on Apple Intelligence devices).
 /// It lives in the system, so it adds nothing to the app's download size or memory budget, and it gets no tools.
-/// Kept ready for an upcoming feature; the journal itself sends nothing to it yet.
+/// Used by Ask AI, share drafts and summaries when it is chosen (or when no model server is set). It reads text only.
 enum OnDeviceModel {
     static let id = "apple-on-device"
     static let title = "Apple on-device model"

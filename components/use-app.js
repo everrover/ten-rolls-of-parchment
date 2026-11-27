@@ -20,6 +20,9 @@ export function useApp() {
   const [journalId, setJournalId] = useState('');
   const [entries, setEntries] = useState([]);
   const [settings, setSettings] = useState(null);
+  const [summaries, setSummaries] = useState([]); // weekly summaries posted to the feed
+  const [chat, setChat] = useState([]); // Ask AI turns: { id, question, answer?, error?, pending?, scope, coverage, entries, modelUsed }
+  const [geotag, setGeotagState] = useState(false); // add the current location to new entries (per browser)
   const [view, setView] = useState('entries');
   const [feedOnToday, setFeedOnToday] = useState(false); // the feed is showing today's posts → sun icon
   const [editing, setEditing] = useState(null); // { key, id|null, day, prompt }
@@ -64,12 +67,29 @@ export function useApp() {
   const load = useCallback(async () => {
     try {
       const state = await api.get('/api/state');
-      setJournals(state.journals); setJournalId(state.selectedJournalId); setEntries(state.entries); setSettings(state.settings);
+      setJournals(state.journals); setJournalId(state.selectedJournalId); setEntries(state.entries); setSettings(state.settings); setSummaries(state.summaries || []);
       setReady(true); setLoadError('');
     } catch (error) { setLoadError(error.message); }
   }, []);
   useEffect(() => { load(); }, [load]);
+  useEffect(() => { setGeotagState(storage.get('erslog-geotag') === 'on'); }, []);
+  const setGeotag = useCallback(value => { storage.set('erslog-geotag', value ? 'on' : 'off'); setGeotagState(value); }, []);
 
+  // Summaries: ask the server to make what is due (AI notes, daily and weekly summaries) on start, every 15 minutes and
+  // when the day changes. It does nothing unless a model is connected and automatic summaries are on.
+  const runSummaries = useCallback(async (manual = false) => {
+    const result = await api.post('/api/summaries/run', { today: localDay(), manual });
+    setSummaries(result.summaries || []);
+    return result;
+  }, []);
+  const autoRun = settings?.autoSummaries && !!settings?.modelUrl;
+  useEffect(() => {
+    if (!ready || !autoRun) return undefined;
+    const tick = () => runSummaries().catch(() => { /* the model server may be off; try again later */ });
+    tick();
+    const timer = setInterval(tick, 15 * 60 * 1000);
+    return () => clearInterval(timer);
+  }, [ready, autoRun, today, runSummaries]);
   const journal = journals.find(item => item.id === journalId) || null;
   const live = useMemo(() => entries.filter(entry => !entry.archived), [entries]);
   const stats = useMemo(() => journalStats(entries, today, settings?.dailyGoal ?? 0), [entries, today, settings?.dailyGoal]);
@@ -107,7 +127,7 @@ export function useApp() {
   const selectJournal = useCallback(async id => {
     try {
       const result = await api.post(`/api/journals/${id}/select`);
-      setJournalId(id); setEntries(result.entries);
+      setJournalId(id); setEntries(result.entries); setSummaries(result.summaries || []); setChat([]);
       setEditing(null);
       setView(current => current === 'write' ? 'entries' : current);
     } catch (error) { fail(error); }
@@ -115,7 +135,7 @@ export function useApp() {
   const createJournal = useCallback(async title => {
     const { journal: made } = await api.post('/api/journals', { title });
     setJournals(list => [...list, made]);
-    setJournalId(made.id); setEntries([]);
+    setJournalId(made.id); setEntries([]); setSummaries([]); setChat([]);
     setEditing(null); setView('entries');
     notify(`Created “${made.title}”.`);
   }, [notify, today]);
@@ -191,7 +211,24 @@ export function useApp() {
   }, []);
   const listModels = useCallback(() => api.get('/api/models'), []);
   const testModel = useCallback(modelId => api.post('/api/models/test', { modelId }), []);
-  const ask = useCallback(question => api.post('/api/ask', { question }), []);
+  // ---- Ask AI chat (Search tab). Earlier turns go along so follow-up questions make sense; the server trims them to fit. ----
+  const chatRef = useRef(chat);
+  chatRef.current = chat;
+  const ask = useCallback(async question => {
+    const id = ++seq.current;
+    const history = chatRef.current.filter(turn => turn.answer).slice(-6).map(turn => ({ question: turn.question, answer: turn.answer }));
+    setChat(list => [...list, { id, question, pending: true }]);
+    try {
+      const result = await api.post('/api/ask', { question, history, today: localDay() });
+      setChat(list => list.map(turn => turn.id === id ? { id, question, ...result } : turn));
+    } catch (error) { setChat(list => list.map(turn => turn.id === id ? { id, question, error: error.message } : turn)); }
+  }, []);
+  const newChat = useCallback(() => setChat([]), []);
+  const loadNotes = useCallback(id => api.get(`/api/entries/${id}/notes`), []);
+  const makeNotes = useCallback(id => api.post(`/api/entries/${id}/notes`), []);
+  const hideSummary = useCallback(async id => {
+    try { setSummaries((await api.post('/api/summaries/hide', { id })).summaries); notify('Weekly summary removed from the feed. Ask AI still uses it.'); } catch (error) { fail(error); }
+  }, [notify, fail]);
   const importBackup = useCallback(async (file, { applySettings, importCredentials }) => {
     const query = new URLSearchParams({ ...(applySettings ? { settings: '1' } : {}), ...(applySettings && importCredentials ? { credentials: '1' } : {}) });
     const result = await api.upload(`/api/import?${query}`, file);
@@ -205,7 +242,8 @@ export function useApp() {
     setToast, notify, fail, go, openEntry, newEntry, selectJournal, createJournal, renameJournal,
     dayFilter, setDayFilter, showDay, createMediaPost, capturing, setCapturing, openCapture,
     createEntry, saveEntry, toggleStar, archiveEntry, restoreEntry, deleteEntry, loadArchive, uploadMedia, removeMedia, draftShare,
-    updateSettings, connectModel, listModels, testModel, ask, importBackup,
+    updateSettings, connectModel, listModels, testModel, ask, chat, newChat, importBackup,
+    summaries, runSummaries, hideSummary, loadNotes, makeNotes, geotag, setGeotag,
     theme, setTheme: applyTheme, accent, setAccent: applyAccent,
   };
 }

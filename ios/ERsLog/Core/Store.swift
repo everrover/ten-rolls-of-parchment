@@ -1,8 +1,10 @@
 import Foundation
 
-/// Port of `src/store.js`: the same SQLite schema (version 2), identities and rules.
+/// Port of `src/store.js`: the same SQLite schema (version 3), identities and rules.
 final class Store {
-    static let schemaVersion = 2
+    static let schemaVersion = 3
+    private static let entryColumns: [(String, String)] = [("place", "TEXT"), ("latitude", "REAL"), ("longitude", "REAL"), ("weather", "TEXT"), ("temperature", "INTEGER")]
+    static func summaryId(_ period: String, journalId: String, start: String) -> String { "\(period):\(journalId):\(start)" }
     static let defaultJournal = "My Journal"
     let db: Database
     let path: String
@@ -47,17 +49,29 @@ final class Store {
               id TEXT PRIMARY KEY, journal_id TEXT NOT NULL REFERENCES journals(id),
               day TEXT NOT NULL, body TEXT NOT NULL DEFAULT '',
               mood INTEGER, tags TEXT NOT NULL DEFAULT '[]', starred INTEGER NOT NULL DEFAULT 0,
-              archived INTEGER NOT NULL DEFAULT 0, prompt TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+              archived INTEGER NOT NULL DEFAULT 0, prompt TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+              place TEXT, latitude REAL, longitude REAL, weather TEXT, temperature INTEGER);
             CREATE INDEX IF NOT EXISTS entries_journal_day ON entries (journal_id, day);
             CREATE TABLE IF NOT EXISTS media (
               id TEXT PRIMARY KEY, entry_id TEXT NOT NULL REFERENCES entries(id) ON DELETE CASCADE,
               type TEXT NOT NULL, ext TEXT NOT NULL, mime TEXT NOT NULL, bytes INTEGER NOT NULL, duration REAL,
               position INTEGER NOT NULL, created_at TEXT NOT NULL);
             CREATE INDEX IF NOT EXISTS media_entry ON media (entry_id, position);
+            CREATE TABLE IF NOT EXISTS notes (
+              entry_id TEXT PRIMARY KEY REFERENCES entries(id) ON DELETE CASCADE, summary TEXT NOT NULL, tags TEXT NOT NULL DEFAULT '[]',
+              media TEXT NOT NULL DEFAULT '[]', source TEXT NOT NULL, model TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS summaries (
+              id TEXT PRIMARY KEY, journal_id TEXT NOT NULL REFERENCES journals(id), period TEXT NOT NULL, start_day TEXT NOT NULL, end_day TEXT NOT NULL,
+              text TEXT NOT NULL, entry_count INTEGER NOT NULL DEFAULT 0, source TEXT NOT NULL, model TEXT NOT NULL DEFAULT '',
+              hidden INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL);
+            CREATE INDEX IF NOT EXISTS summaries_journal ON summaries (journal_id, period, start_day);
             """)
         let version = Int(meta("schemaVersion") ?? "0") ?? 0
         if version > Store.schemaVersion { throw AppError(500, "This database was written by a newer version (schema \(version)).") }
         if version == 1 { try migrateFromV1() }
+        // Schema 3 added place and weather to entries (notes and summaries are new tables, created above).
+        let columns = try db.rows("PRAGMA table_info(entries)").compactMap { $0["name"]?.string }
+        for (name, type) in Store.entryColumns where !columns.contains(name) { try db.exec("ALTER TABLE entries ADD COLUMN \(name) \(type)") }
         if version < Store.schemaVersion { try setMeta("schemaVersion", "\(Store.schemaVersion)") }
         if try journals().isEmpty { _ = try createJournal(Store.defaultJournal) }
     }
@@ -154,13 +168,20 @@ final class Store {
         return MediaItem(id: row["id"]?.string ?? "", type: row["type"]?.string ?? "", ext: row["ext"]?.string ?? "", mime: row["mime"]?.string ?? "",
                          bytes: Int(row["bytes"]?.int ?? 0), duration: duration, position: Int(row["position"]?.int ?? 0), createdAt: row["created_at"]?.string ?? "")
     }
+    private func double(_ value: SQLValue?) -> Double? {
+        if case .real(let number) = value { return number }
+        if case .int(let number) = value { return Double(number) }
+        return nil
+    }
     private func entry(from row: [String: SQLValue]) throws -> Entry {
         let id = row["id"]?.string ?? ""
         let tags = (try? JSONDecoder().decode([String].self, from: Data((row["tags"]?.string ?? "[]").utf8))) ?? []
         let media = try db.rows("SELECT * FROM media WHERE entry_id = ? ORDER BY position, created_at", [.text(id)]).map(media(from:))
         return Entry(id: id, journalId: row["journal_id"]?.string ?? "", day: row["day"]?.string ?? "",
                      body: row["body"]?.string ?? "", mood: row["mood"]?.int.map(Int.init),
-                     tags: tags, starred: row["starred"]?.int == 1, archived: row["archived"]?.int == 1, prompt: row["prompt"]?.string, media: media,
+                     tags: tags, starred: row["starred"]?.int == 1, archived: row["archived"]?.int == 1, prompt: row["prompt"]?.string,
+                     place: row["place"]?.string, latitude: double(row["latitude"]), longitude: double(row["longitude"]), weather: row["weather"]?.string,
+                     temperature: row["temperature"]?.int.map(Int.init), media: media,
                      createdAt: row["created_at"]?.string ?? "", updatedAt: row["updated_at"]?.string ?? "")
     }
     func entry(_ id: String) throws -> Entry? { try db.row("SELECT * FROM entries WHERE id = ?", [.text(id)]).map(entry(from:)) }
@@ -175,6 +196,15 @@ final class Store {
         if let prompt = fields.prompt, prompt.count > Limits.prompt { throw AppError(400, "prompt is too long.") }
         var clean = fields
         clean.prompt = fields.prompt?.isEmpty == true ? nil : fields.prompt
+        let place = fields.place?.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+        guard (place ?? "").count <= Limits.place else { throw AppError(400, "The place can be at most \(Limits.place) characters.") }
+        clean.place = place?.isEmpty == true ? nil : place
+        guard (fields.latitude == nil) == (fields.longitude == nil) else { throw AppError(400, "Send both latitude and longitude, or neither.") }
+        if let latitude = fields.latitude, let longitude = fields.longitude, !(latitude.isFinite && abs(latitude) <= 90 && longitude.isFinite && abs(longitude) <= 180) {
+            throw AppError(400, "Invalid coordinates.")
+        }
+        if let weather = fields.weather, Weather(rawValue: weather) == nil { throw AppError(400, "Unknown weather.") }
+        if let temperature = fields.temperature, !Weather.temperatureRange.contains(temperature) { throw AppError(400, "Temperature must be a whole number of °C.") }
         return clean
     }
 
@@ -183,10 +213,12 @@ final class Store {
         let fields = try Store.validate(input)
         let entryId = UUID().uuidString.lowercased(), time = Clock.now()
         try db.run("""
-            INSERT INTO entries (id, journal_id, day, body, mood, tags, starred, archived, prompt, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
+            INSERT INTO entries (id, journal_id, day, body, mood, tags, starred, archived, prompt, place, latitude, longitude, weather, temperature, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?)
             """, [.text(entryId), .text(id), .text(fields.day), .text(fields.body), fields.mood.map { .int(Int64($0)) } ?? .null,
-                  .text(tagsJSON(Domain.extractTags(fields.body))), .int(fields.starred ? 1 : 0), fields.prompt.map { .text($0) } ?? .null, .text(time), .text(time)])
+                  .text(tagsJSON(Domain.extractTags(fields.body))), .int(fields.starred ? 1 : 0), fields.prompt.map { .text($0) } ?? .null]
+                  + Store.whereValues(place: fields.place, latitude: fields.latitude, longitude: fields.longitude, weather: fields.weather, temperature: fields.temperature)
+                  + [.text(time), .text(time)])
         return try entry(entryId)!
     }
     func updateEntry(_ id: String, _ input: EntryFields) throws -> Entry {
@@ -198,6 +230,8 @@ final class Store {
         }
         current.day = fields.day; current.body = fields.body; current.mood = fields.mood
         current.prompt = fields.prompt; current.starred = fields.starred
+        current.place = fields.place; current.latitude = fields.latitude; current.longitude = fields.longitude
+        current.weather = fields.weather; current.temperature = fields.temperature
         current.updatedAt = Clock.now()
         try write(current)
         return try entry(id)!
@@ -219,10 +253,16 @@ final class Store {
     }
 
     func tagsJSON(_ tags: [String]) -> String { String(data: (try? JSONEncoder().encode(tags)) ?? Data("[]".utf8), encoding: .utf8) ?? "[]" }
+    static func whereValues(place: String?, latitude: Double?, longitude: Double?, weather: String?, temperature: Int?) -> [SQLValue] {
+        [place.map { .text($0) } ?? .null, latitude.map { .real($0) } ?? .null, longitude.map { .real($0) } ?? .null,
+         weather.map { .text($0) } ?? .null, temperature.map { .int(Int64($0)) } ?? .null]
+    }
     private func write(_ entry: Entry) throws {
-        try db.run("UPDATE entries SET journal_id = ?, day = ?, body = ?, mood = ?, tags = ?, starred = ?, archived = ?, prompt = ?, updated_at = ? WHERE id = ?",
+        try db.run("UPDATE entries SET journal_id = ?, day = ?, body = ?, mood = ?, tags = ?, starred = ?, archived = ?, prompt = ?, place = ?, latitude = ?, longitude = ?, weather = ?, temperature = ?, updated_at = ? WHERE id = ?",
                    [.text(entry.journalId), .text(entry.day), .text(entry.body), entry.mood.map { .int(Int64($0)) } ?? .null, .text(tagsJSON(Domain.extractTags(entry.body))),
-                    .int(entry.starred ? 1 : 0), .int(entry.archived ? 1 : 0), entry.prompt.map { .text($0) } ?? .null, .text(entry.updatedAt), .text(entry.id)])
+                    .int(entry.starred ? 1 : 0), .int(entry.archived ? 1 : 0), entry.prompt.map { .text($0) } ?? .null]
+                   + Store.whereValues(place: entry.place, latitude: entry.latitude, longitude: entry.longitude, weather: entry.weather, temperature: entry.temperature)
+                   + [.text(entry.updatedAt), .text(entry.id)])
     }
 
     // MARK: Media (short entries only: up to three photos, or one video of at most two minutes)
@@ -274,13 +314,15 @@ final class Store {
     /// Replaces an entry and its media list (files are written by the caller). Media rows no longer listed are removed.
     func put(_ entry: Entry) throws {
         try db.run("""
-            INSERT INTO entries (id, journal_id, day, body, mood, tags, starred, archived, prompt, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO entries (id, journal_id, day, body, mood, tags, starred, archived, prompt, place, latitude, longitude, weather, temperature, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET journal_id = excluded.journal_id, day = excluded.day, body = excluded.body, mood = excluded.mood,
-              tags = excluded.tags, starred = excluded.starred, archived = excluded.archived, prompt = excluded.prompt, updated_at = excluded.updated_at
+              tags = excluded.tags, starred = excluded.starred, archived = excluded.archived, prompt = excluded.prompt, place = excluded.place,
+              latitude = excluded.latitude, longitude = excluded.longitude, weather = excluded.weather, temperature = excluded.temperature, updated_at = excluded.updated_at
             """, [.text(entry.id), .text(entry.journalId), .text(entry.day), .text(entry.body), entry.mood.map { .int(Int64($0)) } ?? .null,
-                  .text(tagsJSON(Domain.extractTags(entry.body))), .int(entry.starred ? 1 : 0), .int(entry.archived ? 1 : 0), entry.prompt.map { .text($0) } ?? .null,
-                  .text(entry.createdAt), .text(entry.updatedAt)])
+                  .text(tagsJSON(Domain.extractTags(entry.body))), .int(entry.starred ? 1 : 0), .int(entry.archived ? 1 : 0), entry.prompt.map { .text($0) } ?? .null]
+                  + Store.whereValues(place: entry.place, latitude: entry.latitude, longitude: entry.longitude, weather: entry.weather, temperature: entry.temperature)
+                  + [.text(entry.createdAt), .text(entry.updatedAt)])
         let keep = Set(entry.media.map(\.id))
         for old in try db.rows("SELECT * FROM media WHERE entry_id = ?", [.text(entry.id)]).map(media(from:)) where !keep.contains(old.id) {
             try db.run("DELETE FROM media WHERE id = ?", [.text(old.id)])
@@ -288,4 +330,54 @@ final class Store {
         }
         for (position, item) in entry.media.enumerated() { var copy = item; copy.position = position; try putMediaRow(entry.id, copy) }
     }
+
+    // MARK: AI notes (one per entry) and summaries (per day and per week). Both are derived and can be regenerated.
+
+    private func json<T: Encodable>(_ value: T) -> String { String(data: (try? JSONEncoder().encode(value)) ?? Data("[]".utf8), encoding: .utf8) ?? "[]" }
+    private func note(from row: [String: SQLValue]) -> EntryNote {
+        EntryNote(entryId: row["entry_id"]?.string ?? "", summary: row["summary"]?.string ?? "",
+                  tags: (try? JSONDecoder().decode([String].self, from: Data((row["tags"]?.string ?? "[]").utf8))) ?? [],
+                  media: (try? JSONDecoder().decode([NoteMedia].self, from: Data((row["media"]?.string ?? "[]").utf8))) ?? [],
+                  source: row["source"]?.string ?? "", model: row["model"]?.string ?? "", createdAt: row["created_at"]?.string ?? "")
+    }
+    private func summary(from row: [String: SQLValue]) -> PeriodSummary {
+        PeriodSummary(id: row["id"]?.string ?? "", journalId: row["journal_id"]?.string ?? "", period: row["period"]?.string ?? "",
+                      start: row["start_day"]?.string ?? "", end: row["end_day"]?.string ?? "", text: row["text"]?.string ?? "",
+                      entryCount: Int(row["entry_count"]?.int ?? 0), source: row["source"]?.string ?? "", model: row["model"]?.string ?? "",
+                      hidden: row["hidden"]?.int == 1, createdAt: row["created_at"]?.string ?? "")
+    }
+    func note(_ entryId: String) throws -> EntryNote? { try db.row("SELECT * FROM notes WHERE entry_id = ?", [.text(entryId)]).map(note(from:)) }
+    func notes(journal id: String) throws -> [String: EntryNote] {
+        Dictionary(uniqueKeysWithValues: try db.rows("SELECT notes.* FROM notes JOIN entries ON entries.id = notes.entry_id WHERE entries.journal_id = ?", [.text(id)])
+            .map(note(from:)).map { ($0.entryId, $0) })
+    }
+    func allNotes() throws -> [EntryNote] { try db.rows("SELECT * FROM notes ORDER BY entry_id").map(note(from:)) }
+    @discardableResult func put(_ note: EntryNote) throws -> EntryNote {
+        try db.run("""
+            INSERT INTO notes (entry_id, summary, tags, media, source, model, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(entry_id) DO UPDATE SET summary = excluded.summary, tags = excluded.tags, media = excluded.media, source = excluded.source,
+              model = excluded.model, created_at = excluded.created_at
+            """, [.text(note.entryId), .text(note.summary), .text(tagsJSON(Domain.parseTags(note.tags))), .text(json(note.media)), .text(note.source), .text(note.model), .text(note.createdAt)])
+        return try self.note(note.entryId)!
+    }
+    func summary(_ id: String) throws -> PeriodSummary? { try db.row("SELECT * FROM summaries WHERE id = ?", [.text(id)]).map(summary(from:)) }
+    func summaries(journal id: String) throws -> [PeriodSummary] {
+        try db.rows("SELECT * FROM summaries WHERE journal_id = ? ORDER BY start_day DESC, period", [.text(id)]).map(summary(from:))
+    }
+    func allSummaries() throws -> [PeriodSummary] { try db.rows("SELECT * FROM summaries ORDER BY id").map(summary(from:)) }
+    @discardableResult func put(_ summary: PeriodSummary) throws -> PeriodSummary {
+        try db.run("""
+            INSERT INTO summaries (id, journal_id, period, start_day, end_day, text, entry_count, source, model, hidden, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET text = excluded.text, entry_count = excluded.entry_count, source = excluded.source, model = excluded.model,
+              hidden = excluded.hidden, created_at = excluded.created_at
+            """, [.text(summary.id), .text(summary.journalId), .text(summary.period), .text(summary.start), .text(summary.end), .text(summary.text),
+                  .int(Int64(summary.entryCount)), .text(summary.source), .text(summary.model), .int(summary.hidden ? 1 : 0), .text(summary.createdAt)])
+        return try self.summary(summary.id)!
+    }
+    /// Takes a weekly summary off the feed (it stays available to Ask AI).
+    func hideSummary(_ id: String) throws {
+        guard try summary(id) != nil else { throw AppError(404, "Summary not found.") }
+        try db.run("UPDATE summaries SET hidden = 1 WHERE id = ?", [.text(id)])
+    }
+    func deleteSummary(_ id: String) throws { try db.run("DELETE FROM summaries WHERE id = ?", [.text(id)]) }
 }

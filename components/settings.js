@@ -3,10 +3,10 @@
 import { useEffect, useRef, useState } from 'react';
 import { ACCENTS } from '../lib/accents.js';
 import { APP_NAME } from './brand.js';
-import { DEFAULT_SHARE_PROMPTS, DEFAULT_ASK_PROMPTS, GOAL_OPTIONS } from '../src/defaults.js';
+import { DEFAULT_SHARE_PROMPTS, DEFAULT_ASK_PROMPTS, DEFAULT_SUMMARY_PROMPTS, GOAL_OPTIONS, ASK_BUDGETS } from '../src/defaults.js';
 import { VERSION } from '../lib/version.js';
 
-const SECTIONS = [['display', 'Display'], ['writing', 'Writing'], ['connection', 'Local AI connection'], ['model', 'Model'], ['prompts', 'AI prompts'], ['data', 'Local data'], ['about', 'About']];
+const SECTIONS = [['display', 'Display'], ['writing', 'Writing'], ['connection', 'Local AI connection'], ['model', 'Model'], ['summaries', 'Summaries & Ask AI'], ['prompts', 'AI prompts'], ['data', 'Local data'], ['about', 'About']];
 
 /** Accordion: one section open at a time; each section saves on its own. */
 export function SettingsView({ app }) {
@@ -22,6 +22,7 @@ export function SettingsView({ app }) {
           {id === 'writing' && <Writing app={app} />}
           {id === 'connection' && <Connection app={app} />}
           {id === 'model' && <Models app={app} active={open === 'model'} />}
+          {id === 'summaries' && <Summaries app={app} />}
           {id === 'prompts' && <Prompts app={app} />}
           {id === 'data' && <LocalData app={app} />}
           {id === 'about' && <About />}
@@ -47,11 +48,47 @@ function Display({ app }) {
 
 function Writing({ app }) {
   const save = async dailyGoal => { try { await app.updateSettings({ dailyGoal }); app.notify(`Daily goal: ${dailyGoal} words.`); } catch (error) { app.fail(error); } };
-  return <div className="field"><span className="label">Daily word goal</span>
-    <div className="segmented" role="radiogroup" aria-label="Daily word goal">
-      {GOAL_OPTIONS.map(goal => <button key={goal} role="radio" aria-checked={app.settings.dailyGoal === goal} className={app.settings.dailyGoal === goal ? 'on' : ''} onClick={() => save(goal)}>{goal} words</button>)}
-    </div>
-    <small>Counts every entry you write on a day. Progress and streaks are on the Stats tab.</small></div>;
+  return <>
+    <div className="field"><span className="label">Daily word goal</span>
+      <div className="segmented" role="radiogroup" aria-label="Daily word goal">
+        {GOAL_OPTIONS.map(goal => <button key={goal} role="radio" aria-checked={app.settings.dailyGoal === goal} className={app.settings.dailyGoal === goal ? 'on' : ''} onClick={() => save(goal)}>{goal} words</button>)}
+      </div>
+      <small>Counts every entry you write on a day. Progress and streaks are on the Stats tab.</small></div>
+    <div className="field"><span className="label">Place</span>
+      <label className="check"><input type="checkbox" checked={app.geotag} onChange={event => app.setGeotag(event.target.checked)} /> Add my location to new entries</label>
+      <small>Uses this browser’s location (it asks the first time) and stores only the coordinates; type the place name yourself. Weather is chosen by hand. Remembered by this browser.</small></div>
+  </>;
+}
+
+/** Automatic summaries (AI notes, daily, weekly) and how much journal context Ask AI may send. */
+function Summaries({ app }) {
+  const [status, setStatus] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const save = async values => { try { await app.updateSettings(values); } catch (error) { app.fail(error); } };
+  const now = async () => {
+    setBusy(true); setStatus(null);
+    try {
+      const result = await app.runSummaries(true);
+      setStatus(result.reason ? { ok: false, text: result.reason } : { ok: true, text: `Made ${result.done} note${result.done === 1 ? '' : 's'} or summar${result.done === 1 ? 'y' : 'ies'}${result.pending ? `; ${result.pending} still to do (run again)` : '; all up to date'}.` });
+    } catch (error) { setStatus({ ok: false, text: error.message }); } finally { setBusy(false); }
+  };
+  return <>
+    <p className="muted">Your model keeps short notes so it can answer questions about long stretches of your journal within its context window:</p>
+    <ul className="plain-list">
+      <li><strong>AI notes</strong> for each entry of the last 14 days: a summary, topic tags, and a description of each photo (and of a video when it fits the model’s context). Open them from an entry with the ✦ button.</li>
+      <li><strong>Daily summaries</strong> of each finished day.</li>
+      <li><strong>Weekly summaries</strong> when a week (Monday–Sunday) ends, with its three most interesting moments, posted to your feed.</li>
+    </ul>
+    <label className="check"><input type="checkbox" checked={app.settings.autoSummaries} onChange={event => save({ autoSummaries: event.target.checked })} /> Summarize automatically</label>
+    <small>Runs in the background while this app is open and your model server is reachable: entry text and photos go only to the model server you connected. Nothing is shared outside the app.</small>
+    <div className="row"><button className="button" onClick={now} disabled={busy || !app.settings.modelUrl}>{busy ? 'Summarizing…' : 'Summarize now'}</button>
+      {status && <span className={`status ${status.ok ? 'ok' : 'bad'}`} role="status">{status.text}</span>}</div>
+    <div className="field"><label htmlFor="ask-budget">Ask AI context size</label>
+      <select id="ask-budget" value={app.settings.askBudget} onChange={event => save({ askBudget: Number(event.target.value) })}>
+        {ASK_BUDGETS.map(value => <option key={value} value={value}>{value ? `${value.toLocaleString()} characters` : 'Automatic (from the model’s context size)'}</option>)}
+      </select>
+      <small>How much journal text one question may send. The newest entries go in full; older ones through their weekly or daily summaries or AI notes. Without filters a question covers the last 7 days (at most 24 entries); add <code>last 3 months</code>, <code>in 2025</code>, <code>mood:great</code>, <code>weather:rainy</code>, <code>place:Lisbon</code> or <code>#tags</code> to change that. The instructions for each summary are in AI prompts.</small></div>
+  </>;
 }
 
 function Connection({ app }) {
@@ -68,7 +105,7 @@ function Connection({ app }) {
     } catch (error) { setStatus({ ok: false, text: error.message }); } finally { setBusy(false); }
   };
   return <>
-    <p className="notice info">Used only when you ask: “Ask AI” in the Entries search bar (sends your question and the best-matching entries) and “Draft with AI” when sharing a short entry.</p>
+    <p className="notice info">Used by the Ask AI chat (Search tab), “Draft with AI” when sharing a short entry, and — while automatic summaries are on — AI notes and daily/weekly summaries.</p>
     <div className="field"><label htmlFor="model-url">Base URL</label><input id="model-url" value={url} onChange={event => setUrl(event.target.value)} placeholder="http://127.0.0.1:8000" /></div>
     <div className="field"><label htmlFor="model-token">Token</label><input id="model-token" type="password" value={token} onChange={event => setToken(event.target.value)} placeholder={app.settings.hasModelToken ? '•••••• saved — leave blank to keep' : 'Bearer token'} autoComplete="off" /></div>
     <div className="row"><button className="button primary" onClick={connect} disabled={busy}>{busy ? 'Connecting…' : 'Save & connect'}</button>
@@ -108,11 +145,15 @@ function Models({ app, active }) {
 }
 
 const PROMPT_FIELDS = [
-  ['ask', 'Ask AI', 'askSystem', null, 'Used by “Ask AI” in the Entries search bar. The best-matching entries and your question are added after it.'],
+  ['ask', 'Ask AI', 'askSystem', null, 'Used by the Ask AI chat in the Search tab. The journal context, the conversation so far and your question are added after it.'],
+  ['note', 'Entry notes', 'noteSystem', null, 'Instructions for the AI notes of one entry. Keep the “Summary:” and “Tags:” lines so the reply can be read.'],
+  ['media', 'Photos & video', 'mediaSystem', null, 'Instructions for describing one photo or video (sent one at a time, only to models that accept images).'],
+  ['day', 'Daily', 'daySystem', null, 'Instructions for the summary of a finished day. The day’s entries (or their notes) are added after it.'],
+  ['week', 'Weekly', 'weekSystem', null, 'Instructions for the weekly summary posted to your feed. The daily summaries and entries are added after it.'],
   ['instagram', 'Instagram', 'shareInstagramSystem', 'shareInstagramPrompt', 'Used by Share → Draft with AI on a short entry.'],
   ['twitter', 'X (Twitter)', 'shareTwitterSystem', 'shareTwitterPrompt', 'Used by Share → Draft with AI on a short entry.'],
 ];
-const PROMPT_DEFAULTS = { ...DEFAULT_ASK_PROMPTS, ...DEFAULT_SHARE_PROMPTS };
+const PROMPT_DEFAULTS = { ...DEFAULT_ASK_PROMPTS, ...DEFAULT_SUMMARY_PROMPTS, ...DEFAULT_SHARE_PROMPTS };
 
 /** The prompts behind every AI interaction, one tab per use. */
 function Prompts({ app }) {
@@ -124,7 +165,7 @@ function Prompts({ app }) {
   const restore = () => setValues(current => ({ ...current, ...Object.fromEntries(keys.map(key => [key, PROMPT_DEFAULTS[key]])) }));
   const dirty = keys.some(key => values[key] !== app.settings[key]);
   return <>
-    <p className="muted">AI runs only when you ask: in the search bar (Ask AI) or when drafting a post to share. Nothing is sent from entry views.</p>
+    <p className="muted">Ask AI and share drafts run only when you ask. Notes and summaries run on their own only while “Summarize automatically” is on.</p>
     <div className="segmented" role="tablist" aria-label="Prompt">
       {PROMPT_FIELDS.map(([id, name]) => <button key={id} role="tab" aria-selected={tab === id} className={tab === id ? 'on' : ''} onClick={() => setTab(id)}>{name}</button>)}
     </div>

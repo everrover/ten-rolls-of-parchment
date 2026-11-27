@@ -429,3 +429,51 @@ progress::-moz-progress-bar { background: var(--emphasis); }
 .search-hints { margin: 4px 0 18px; }
 .search-hints code { font-size: 12px; }
 }
+
+/* ---- Place and weather (editor and posts) ---- */
+.where-block { display: flex; flex-direction: column; gap: 8px; margin: -4px 0 14px; }
+.where-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.place-field { display: flex; align-items: center; gap: 6px; flex: 1 1 200px; min-width: 0; border: 1px solid var(--line); border-radius: 999px; padding: 0 4px 0 10px; color: var(--muted); }
+.place-field input { border: 0; background: transparent; padding: 5px 6px; font-size: 13px; min-width: 0; width: 100%; }
+.place-field input:focus { outline: none; }
+.place-field:focus-within { border-color: var(--highlight-line); }
+.coords { font: 12px var(--mono); color: var(--muted); }
+.weather-row { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.weather { width: 34px; height: 30px; border: 1px solid var(--line); border-radius: 999px; font-size: 16px; display: inline-grid; place-items: center; }
+.weather span[aria-hidden] { filter: grayscale(.85); opacity: .75; }
+.weather.on { border-color: var(--highlight-line); background: var(--highlight); }
+.weather.on span[aria-hidden], .weather:hover span[aria-hidden] { filter: none; opacity: 1; }
+.temp-field { display: inline-flex; align-items: center; gap: 4px; margin-left: 6px; font-size: 13px; color: var(--muted); }
+.temp-field input { width: 64px; padding: 4px 8px; font-size: 13px; }
+.place-line { display: flex; align-items: center; gap: 6px; margin: -4px 0 0; padding: 0 16px 10px; font-size: 13px; color: var(--muted); }
+.place-line .icon { width: 15px; height: 15px; flex: none; }
+
+/* ---- Weekly summary posts ---- */
+.week-post { border-color: var(--highlight-line); }
+.week-badge { display: inline-flex; align-items: center; gap: 6px; font: 700 11px var(--mono); letter-spacing: .6px; text-transform: uppercase; color: var(--emphasis); background: var(--highlight); border-radius: 999px; padding: 4px 10px; }
+.week-badge .icon { width: 14px; height: 14px; }
+.week-range { font: 12px var(--mono); color: var(--muted); }
+.week-text { margin-bottom: 8px; }
+.week-text ol { padding-left: 22px; }
+
+/* ---- Ask AI chat ---- */
+.chat .eyebrow { display: inline-flex; align-items: center; gap: 6px; }
+.chat .eyebrow .icon { width: 15px; height: 15px; }
+.chat-turns { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 14px; }
+.chat-turn { display: flex; flex-direction: column; gap: 6px; }
+.chat-q { align-self: flex-end; max-width: 85%; margin: 0; padding: 8px 12px; border-radius: 14px 14px 4px 14px; background: var(--highlight); color: var(--emphasis); white-space: pre-wrap; overflow-wrap: anywhere; }
+.chat-a { align-self: stretch; margin: 0; }
+.chat-meta { margin: 4px 0 0; font-size: 12px; color: var(--muted); display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.chip.static { cursor: default; }
+.chip.static:hover { border-color: var(--line); background: var(--paper); color: inherit; }
+.chat-form { display: flex; gap: 8px; align-items: center; border-top: 1px dashed var(--line); padding-top: 10px; }
+.chat-form input { flex: 1; min-width: 0; }
+.chat small code { margin: 0 1px; }
+
+/* ---- AI notes and lists ---- */
+.notes-view { display: flex; flex-direction: column; gap: 8px; }
+.notes-view h3 { margin: 6px 0 0; font: 700 11px var(--mono); letter-spacing: .6px; text-transform: uppercase; color: var(--muted); }
+.notes-media { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 4px; }
+.plain-list { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 6px; font-size: 14px; }
+.plain-list li { color: var(--muted); }
+.plain-list strong { color: var(--ink, inherit); }

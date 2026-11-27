@@ -1,12 +1,15 @@
 // The whole HTTP API as one Web Request -> Response function, so tests can call it without starting a server.
-import { Store, validEntryId } from './store.js';
+import { Store, validEntryId, SUMMARY_ID } from './store.js';
 import { validateSettings, publicSettings } from './defaults.js';
-import { listModelCatalog, testModel, modelBaseUrl, complete } from './models.js';
+import { listModelCatalog, testModel, modelBaseUrl, complete, resolveModel } from './models.js';
 import { inspectUpload, VIDEO_LIMIT } from './media.js';
 import { sharePrompt, cleanDraft, overLimit } from './share.js';
 import { createReadStream, statSync } from 'node:fs';
 import { Readable } from 'node:stream';
-import { selectAskEntries, askPrompt } from './ask.js';
+import { parseAskFilters, followUpFilters, askContext, askPrompt, askBudget, scopeLabel, cleanHistory, QUESTION_LIMIT } from './ask.js';
+import { runSummaries, makeNote, feedSummaries } from './summarizer.js';
+import { noteSource } from './summaries.js';
+import { localDay, validDay } from '../lib/domain.js';
 import { exportZip, readBackupZip, importBackup, ZIP_LIMIT } from './migration.js';
 
 const LOCAL_HOST = /^(localhost|127\.0\.0\.1|\[::1\])(?::\d+)?$/;
@@ -40,7 +43,7 @@ export function createApi({ store = new Store(), fetcher = fetch } = {}) {
 
     ['GET', /^\/api\/state$/, () => {
       const selectedJournalId = store.selectedJournalId();
-      return json({ journals: store.journals(), selectedJournalId, entries: store.entries(selectedJournalId), settings: publicSettings(store.settings()) });
+      return json({ journals: store.journals(), selectedJournalId, entries: store.entries(selectedJournalId), summaries: feedSummaries(store, selectedJournalId), settings: publicSettings(store.settings()) });
     }],
 
     // Journals
@@ -52,7 +55,7 @@ export function createApi({ store = new Store(), fetcher = fetch } = {}) {
     ['PATCH', /^\/api\/journals\/([0-9a-f]{64})$/, async (request, [id]) => json({ journal: store.renameJournal(id, (await body(request)).title) })],
     ['POST', /^\/api\/journals\/([0-9a-f]{64})\/select$/, (request, [id]) => {
       store.selectJournal(id);
-      return json({ selectedJournalId: id, entries: store.entries(id) });
+      return json({ selectedJournalId: id, entries: store.entries(id), summaries: feedSummaries(store, id) });
     }],
 
     // Entries
@@ -144,24 +147,65 @@ export function createApi({ store = new Store(), fetcher = fetch } = {}) {
       catch (error) { throw httpError(error.status || 502, error.message); }
     }],
 
-    // Ask AI (search bar): a question about this journal, answered by your model from the best-matching entries.
+    // Ask AI (Search tab chat): a question about this journal, answered by your model from a context that fits its window.
     ['POST', /^\/api\/ask$/, async request => {
-      const { question } = await body(request);
-      if (typeof question !== 'string' || !question.trim() || question.length > 1000) throw httpError(400, 'Ask a question of at most 1,000 characters.');
+      const data = await body(request);
+      if (typeof data.question !== 'string' || !data.question.trim() || data.question.length > QUESTION_LIMIT) throw httpError(400, 'Ask a question of at most 1,000 characters.');
+      const history = cleanHistory(data.history);
+      const today = validDay(data.today) ? data.today : localDay();
       const settings = store.settings();
       if (!settings.modelUrl) throw httpError(400, 'Connect your local model in Settings › Local AI connection to ask questions.');
       const journalId = store.selectedJournalId();
-      const used = selectAskEntries(store.entries(journalId), question);
       try {
-        const { reply, modelUsed } = await complete(settings, { system: settings.askSystem, prompt: askPrompt(used, question) }, fetcher);
-        return json({ answer: reply, modelUsed, entries: used.map(entry => ({ id: entry.id, day: entry.day })) });
+        const model = await resolveModel(settings, fetcher);
+        const budget = askBudget(settings.askBudget, model.maxContext);
+        const { question, filters: own } = parseAskFilters(data.question, today);
+        // Earlier questions narrow the scope first, so a follow-up inherits what the conversation was about.
+        const filters = history.reduce((scope, turn) => followUpFilters(parseAskFilters(turn.question, today).filters, scope), null);
+        const effective = followUpFilters(own, filters);
+        const context = askContext({ entries: store.entries(journalId), notes: store.notes(journalId), summaries: store.summaries(journalId), filters: effective, today, budget });
+        const scope = scopeLabel(effective);
+        const { reply, modelUsed } = await complete(settings, { system: settings.askSystem, prompt: askPrompt(context, { question: question || data.question, scope, history, budget }), model }, fetcher);
+        return json({ answer: reply, modelUsed, scope, coverage: context.coverage, entries: context.sources.map(entry => ({ id: entry.id, day: entry.day })) });
       } catch (error) { throw httpError(error.status || 502, error.message); }
+    }],
+
+    // AI notes for one entry (summary, tags, one description per photo/video), and making them on request.
+    ['GET', /^\/api\/entries\/([0-9a-f-]{36})\/notes$/, (request, [id]) => {
+      const entry = validEntryId(id) && store.entry(id);
+      if (!entry) throw httpError(404, 'Entry not found.');
+      const note = store.note(id);
+      return json({ note: note && { ...note, stale: note.source !== noteSource(entry) } });
+    }],
+    ['POST', /^\/api\/entries\/([0-9a-f-]{36})\/notes$/, async (request, [id]) => {
+      const entry = validEntryId(id) && store.entry(id);
+      if (!entry) throw httpError(404, 'Entry not found.');
+      if (!entry.body.trim() && !entry.media.length) throw httpError(400, 'Write something first.');
+      const settings = store.settings();
+      if (!settings.modelUrl) throw httpError(400, 'Connect your local model in Settings › Local AI connection to make AI notes.');
+      try { return json({ note: { ...(await makeNote(store, settings, await resolveModel(settings, fetcher), entry, fetcher)), stale: false } }); }
+      catch (error) { throw httpError(error.status || 502, error.message); }
+    }],
+
+    // Summaries: the app calls this now and then; it makes what is due (notes, daily, weekly) while automatic summaries are on.
+    ['POST', /^\/api\/summaries\/run$/, async request => {
+      const data = await body(request);
+      try {
+        const result = await runSummaries(store, fetcher, { today: validDay(data.today) ? data.today : localDay(), manual: data.manual === true, limit: data.manual === true ? 20 : 6 });
+        return json({ ...result, summaries: feedSummaries(store, store.selectedJournalId()) });
+      } catch (error) { throw httpError(error.status || 502, error.message); }
+    }],
+    ['POST', /^\/api\/summaries\/hide$/, async request => {
+      const { id } = await body(request);
+      if (typeof id !== 'string' || !SUMMARY_ID.test(id)) throw httpError(404, 'Summary not found.');
+      store.hideSummary(id);
+      return json({ summaries: feedSummaries(store, store.selectedJournalId()) });
     }],
 
     // Backups
     ['GET', /^\/api\/export$/, (request, _, url) => {
       const zip = exportZip(store, { includeCredentials: url.searchParams.get('credentials') === '1', includeMedia: url.searchParams.get('media') !== '0' });
-      const name = `ten-rolls-of-parchment-${new Date().toISOString().slice(0, 10)}.zip`;
+      const name = `erslog-${new Date().toISOString().slice(0, 10)}.zip`;
       return new Response(zip, { headers: { 'Content-Type': 'application/zip', 'Content-Disposition': `attachment; filename="${name}"`, 'Cache-Control': 'no-store' } });
     }],
     ['POST', /^\/api\/import$/, async (request, _, url) => {

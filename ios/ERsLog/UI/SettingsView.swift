@@ -24,13 +24,33 @@ struct SettingsView: View {
 
     /// Settings sections, numbered like the web app; only one is open at a time.
     enum Pane: Int, CaseIterable, Identifiable {
-        case display, writing, privacy, connection, model, prompts, data, about
+        case display, writing, privacy, connection, model, summaries, prompts, data, about
         var id: Int { rawValue }
-        var title: String { ["Display", "Writing", "Privacy", "Local AI connection", "Model", "AI prompts", "Local data", "About"][rawValue] }
+        var title: String { ["Display", "Writing", "Privacy", "Local AI connection", "Model", "Summaries & Ask AI", "AI prompts", "Local data", "About"][rawValue] }
     }
     @State private var open: Pane? = .display
     @State private var promptTab = PromptTab.ask
-    enum PromptTab: String, CaseIterable, Identifiable { case ask = "Ask AI", instagram = "Instagram", twitter = "X (Twitter)"; var id: String { rawValue } }
+    @State private var summarizeStatus: (ok: Bool, text: String)?
+    /// Every AI prompt, one tab each: a system prompt, plus a prompt template for the share drafts.
+    enum PromptTab: String, CaseIterable, Identifiable {
+        case ask = "Ask AI", note = "Entry notes", media = "Photos & video", day = "Daily", week = "Weekly", instagram = "Instagram", twitter = "X (Twitter)"
+        var id: String { rawValue }
+        var system: WritableKeyPath<Settings, String> {
+            switch self { case .ask: \.askSystem; case .note: \.noteSystem; case .media: \.mediaSystem; case .day: \.daySystem; case .week: \.weekSystem
+                case .instagram: \.shareInstagramSystem; case .twitter: \.shareTwitterSystem }
+        }
+        var prompt: WritableKeyPath<Settings, String>? { switch self { case .instagram: \.shareInstagramPrompt; case .twitter: \.shareTwitterPrompt; default: nil } }
+        var note: String {
+            switch self {
+            case .ask: "Used by the Ask AI chat in the Search tab. The journal context, the conversation so far and your question are added after it."
+            case .note: "Instructions for the AI notes of one entry. Keep the “Summary:” and “Tags:” lines so the reply can be read."
+            case .media: "Instructions for describing one photo or video (sent one at a time, only to models that accept images)."
+            case .day: "Instructions for the summary of a finished day. The day’s entries (or their notes) are added after it."
+            case .week: "Instructions for the weekly summary posted to your feed. The daily summaries and entries are added after it."
+            case .instagram, .twitter: "Placeholders: {{text}} the entry, {{mood}}, {{tags}} its #tags, {{date}}, {{media}} (e.g. “2 photos”). The entry is added even without {{text}}."
+            }
+        }
+    }
 
     var body: some View {
         ScrollView {
@@ -117,11 +137,32 @@ struct SettingsView: View {
             }
             .pickerStyle(.segmented)
             note("Words per day, counting every entry. Progress and streaks are on the Stats tab.")
+            Toggle("Add my location to new entries", isOn: Binding(get: { model.geotag }, set: { model.setGeotag($0) }))
+            note("New entries get the place you are in (iOS asks the first time). Tap Locate in an entry to add or update it; weather is chosen by hand. Kept on this device.")
+        case .summaries:
+            note("Your model keeps short notes so it can answer questions about long stretches of your journal within its context window: AI notes for each entry of the last 14 days (a summary, topic tags, and a description of each photo, and of a video when it fits the model), a summary of each finished day, and a weekly summary with the three most interesting moments, posted to your feed when the week (Monday–Sunday) ends.")
+            Toggle("Summarize automatically", isOn: Binding(get: { model.settings.autoSummaries }, set: { value in model.update { $0.autoSummaries = value } }))
+            note("Runs while the app is open: entry text and photos go only to your model server, or stay on the device with the Apple on-device model (text only). Nothing is shared outside the app.")
+            HStack {
+                Button { Task { await summarizeNow() } } label: { HStack { if model.summarizing { ProgressView() }; Text(model.summarizing ? "Summarizing…" : "Summarize now") } }
+                    .themedButton(small: true).disabled(model.summarizing || !model.canSummarize)
+                Spacer()
+            }
+            if let summarizeStatus { Text(summarizeStatus.text).font(Fonts.text(13)).foregroundStyle(summarizeStatus.ok ? palette.accentInk : palette.danger) }
+            HStack {
+                Text("Ask AI context size").font(Fonts.text(13, bold: true))
+                Spacer()
+                Picker("Ask AI context size", selection: Binding(get: { model.settings.askBudget }, set: { value in model.update { $0.askBudget = value } })) {
+                    ForEach(Settings.askBudgets, id: \.self) { Text($0 == 0 ? "Automatic" : "\($0.formatted()) characters").tag($0) }
+                }
+                .labelsHidden()
+            }
+            note("How much journal text one question may send (automatic: from the model’s context size; 2,500 for the on-device model). Without filters a question covers the last 7 days (at most 24 entries); add “last 3 months”, “in 2025”, mood:great, weather:rainy, place:Lisbon or #tags to change that. The instructions for each summary are in AI prompts.")
         case .privacy:
             Toggle("Lock with \(biometryName)", isOn: Binding(get: { model.appLock }, set: toggleLock))
             note("Asks for \(biometryName) (or your passcode) when the app opens or returns from the background. The journal is also hidden in the app switcher.")
         case .connection:
-            note("Used only when you ask: “Ask AI” in the Entries search bar (sends your question and the best-matching entries) and “Draft with AI” when sharing a short entry. With no server, the Apple on-device model is used where available.")
+            note("Used by the Ask AI chat (Search tab), “Draft with AI” when sharing a short entry, and — while automatic summaries are on — AI notes and daily/weekly summaries. With no server, the Apple on-device model is used where available.")
             TextField("http://192.168.1.20:8000", text: $url).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled().field(palette)
             SecureField(model.settings.modelToken.isEmpty ? "Bearer token" : "•••••• saved — leave blank to keep", text: $token).field(palette)
             Button(connecting ? "Connecting…" : "Save & connect", action: connect).themedButton(.primary, small: true).disabled(connecting)
@@ -141,17 +182,15 @@ struct SettingsView: View {
                 }
             } else if let catalogError { note(catalogError) }
         case .prompts:
-            note("AI runs only when you ask: in the search bar (Ask AI) or when drafting a post to share. Nothing is sent from entry views.")
-            Picker("Prompt", selection: $promptTab) { ForEach(PromptTab.allCases) { Text($0.rawValue).tag($0) } }.pickerStyle(.segmented)
+            note("Ask AI and share drafts run only when you ask. Notes and summaries run on their own only while “Summarize automatically” is on.")
+            Picker("Prompt", selection: $promptTab) { ForEach(PromptTab.allCases) { Text($0.rawValue).tag($0) } }.pickerStyle(.menu)
             Text("System prompt").font(Fonts.text(13, bold: true))
             TextEditor(text: $shareSystem).font(Fonts.mono(13)).frame(minHeight: 120).scrollContentBackground(.hidden).field(palette)
-            if promptTab != .ask {
+            if promptTab.prompt != nil {
                 Text("Prompt").font(Fonts.text(13, bold: true))
                 TextEditor(text: $sharePrompt).font(Fonts.mono(13)).frame(minHeight: 180).scrollContentBackground(.hidden).field(palette)
-                note("Placeholders: {{text}} the entry, {{mood}}, {{tags}} its #tags, {{date}}, {{media}} (e.g. “2 photos”). The entry is added even without {{text}}.")
-            } else {
-                note("The best-matching entries and your question are added after this prompt.")
             }
+            note(promptTab.note)
             HStack {
                 Button("Save", action: savePrompts).themedButton(.primary, small: true).disabled(!promptsChanged)
                 Button("Restore defaults", action: restorePrompts).themedButton(small: true)
@@ -176,11 +215,14 @@ struct SettingsView: View {
     }
 
     private var promptsChanged: Bool {
-        switch promptTab {
-        case .ask: return shareSystem != model.settings.askSystem
-        case .instagram: return shareSystem != model.settings.shareInstagramSystem || sharePrompt != model.settings.shareInstagramPrompt
-        case .twitter: return shareSystem != model.settings.shareTwitterSystem || sharePrompt != model.settings.shareTwitterPrompt
-        }
+        shareSystem != model.settings[keyPath: promptTab.system] || (promptTab.prompt.map { sharePrompt != model.settings[keyPath: $0] } ?? false)
+    }
+
+    private func summarizeNow() async {
+        summarizeStatus = nil
+        let result = await model.runSummaries(manual: true)
+        if let reason = result.reason { summarizeStatus = (false, reason) }
+        else { summarizeStatus = (true, "Made \(result.done) note\(result.done == 1 ? "" : "s") or summar\(result.done == 1 ? "y" : "ies")\(result.pending > 0 ? "; \(result.pending) still to do (run again)" : "; all up to date").") }
     }
 
     private var biometryName: String {
@@ -200,33 +242,25 @@ struct SettingsView: View {
     }
 
     private func loadPrompts() {
-        switch promptTab {
-        case .ask: shareSystem = model.settings.askSystem; sharePrompt = ""
-        case .instagram: shareSystem = model.settings.shareInstagramSystem; sharePrompt = model.settings.shareInstagramPrompt
-        case .twitter: shareSystem = model.settings.shareTwitterSystem; sharePrompt = model.settings.shareTwitterPrompt
-        }
+        shareSystem = model.settings[keyPath: promptTab.system]
+        sharePrompt = promptTab.prompt.map { model.settings[keyPath: $0] } ?? ""
     }
 
     private func restorePrompts() {
-        switch promptTab {
-        case .ask: shareSystem = AskPrompts.system
-        case .instagram: shareSystem = SharePrompts.instagramSystem; sharePrompt = SharePrompts.instagramPrompt
-        case .twitter: shareSystem = SharePrompts.twitterSystem; sharePrompt = SharePrompts.twitterPrompt
-        }
+        let defaults = Settings()
+        shareSystem = defaults[keyPath: promptTab.system]
+        sharePrompt = promptTab.prompt.map { defaults[keyPath: $0] } ?? ""
     }
 
     private func savePrompts() {
         let blank = { (text: String) in text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
-        guard !blank(shareSystem), promptTab == .ask || !blank(sharePrompt) else {
+        guard !blank(shareSystem), promptTab.prompt == nil || !blank(sharePrompt) else {
             model.notify("AI prompts cannot be empty. Use Restore defaults instead.", error: true); return
         }
         let (system, prompt, tab) = (shareSystem, sharePrompt, promptTab)
         model.update { settings in
-            switch tab {
-            case .ask: settings.askSystem = system
-            case .instagram: settings.shareInstagramSystem = system; settings.shareInstagramPrompt = prompt
-            case .twitter: settings.shareTwitterSystem = system; settings.shareTwitterPrompt = prompt
-            }
+            settings[keyPath: tab.system] = system
+            if let key = tab.prompt { settings[keyPath: key] = prompt }
         }
         model.notify("\(tab.rawValue) prompts saved.")
     }

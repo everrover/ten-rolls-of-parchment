@@ -144,7 +144,7 @@ final class MediaTests: XCTestCase {
         let entry = try XCTUnwrap(try store.entry("44444444-4444-4444-8444-444444444444"))
         XCTAssertEqual(entry.body, "Snow\n\nIt snowed.\n\n#winter")
         XCTAssertEqual(entry.tags, ["winter"])
-        XCTAssertEqual(store.meta("schemaVersion"), "2")
+        XCTAssertEqual(store.meta("schemaVersion"), "3")
         XCTAssertTrue(FileManager.default.fileExists(atPath: path + ".before-v2.sqlite"))
         XCTAssertFalse(try store.db.rows("PRAGMA table_info(entries)").contains { $0["name"]?.string == "title" })
     }

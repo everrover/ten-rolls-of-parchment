@@ -1,18 +1,19 @@
 // Portable ZIP backups, readable by both the web app and the iOS app (ios/ERsLog/Data/Migration.swift).
-// Version 2: manifest.json + erslog.json, plus media/<id>.<ext> for photos and videos (optional).
+// Version 3: manifest.json + erslog.json (entries with place and weather, AI notes, summaries), plus media/<id>.<ext>
+// for photos and videos (optional). Version 2 (no place, weather, notes or summaries) still imports.
 // Backups from before the rename (application TenRollsOfParchment, format parchment, parchment.json) still import.
 // Version 1 backups (titles and a separate tag list) still import: both are folded into the text.
 // Everything is validated in memory before one write transaction.
 import { zipSync, unzipSync, strToU8, strFromU8 } from 'fflate';
 import { existsSync, writeFileSync, rmSync } from 'node:fs';
-import { validDay, parseTags, mergeLegacyText, fitsShort, MAX_PHOTOS } from '../lib/domain.js';
-import { journalIdOf, validEntryId, LIMITS } from './store.js';
-import { PORTABLE_FIELDS, SECRET_FIELDS, GOAL_OPTIONS, validateSettings } from './defaults.js';
+import { validDay, parseTags, mergeLegacyText, fitsShort, addDays, weekStart, MAX_PHOTOS } from '../lib/domain.js';
+import { journalIdOf, validEntryId, cleanEntryFields, summaryId, SUMMARY_ID, LIMITS } from './store.js';
+import { PORTABLE_FIELDS, SECRET_FIELDS, GOAL_OPTIONS, ASK_BUDGETS, validateSettings } from './defaults.js';
 import { inspectUpload, TYPES } from './media.js';
 
 export const FORMAT = 'erslog';
 const LEGACY = { application: 'TenRollsOfParchment', format: 'parchment' };
-export const FORMAT_VERSION = 2;
+export const FORMAT_VERSION = 3;
 export const APPLICATION = 'ERsLog';
 export const ZIP_LIMIT = 1024 * 1024 * 1024;
 const CONTENT_LIMIT = 1100 * 1024 * 1024;
@@ -31,9 +32,10 @@ export function exportZip(store, { includeCredentials = false, includeMedia = tr
   const portable = Object.fromEntries(PORTABLE_FIELDS.map(key => [key, settings[key]]));
   if (includeCredentials) for (const key of SECRET_FIELDS) portable[key] = settings[key];
   const entries = store.allEntries();
-  const payload = { journals: store.journals(), entries: entries.map(publicEntry), settings: portable, selectedJournalId: store.selectedJournalId() };
+  const notes = store.allNotes(), summaries = store.allSummaries();
+  const payload = { journals: store.journals(), entries: entries.map(publicEntry), notes, summaries, settings: portable, selectedJournalId: store.selectedJournalId() };
   const manifest = { application: APPLICATION, format: FORMAT, version: FORMAT_VERSION, exportedAt: new Date().toISOString(),
-    counts: { journals: payload.journals.length, entries: entries.length }, includesCredentials: includeCredentials, includesMedia: includeMedia };
+    counts: { journals: payload.journals.length, entries: entries.length, notes: notes.length, summaries: summaries.length }, includesCredentials: includeCredentials, includesMedia: includeMedia };
   const files = { 'manifest.json': strToU8(JSON.stringify(manifest, null, 2)), 'erslog.json': strToU8(JSON.stringify(payload)) };
   if (includeMedia) for (const entry of entries) for (const item of entry.media) {
     const path = store.mediaPath(item);
@@ -61,7 +63,7 @@ export function readBackupZip(bytes) {
   const ours = manifest?.format === FORMAT && manifest?.application === APPLICATION;
   const legacy = manifest?.format === LEGACY.format && manifest?.application === LEGACY.application;
   if (!ours && !legacy) fail('This ZIP was not made by ERs Log.');
-  if (![1, 2].includes(manifest.version)) fail(`Unsupported backup version ${manifest.version}.`);
+  if (![1, 2, 3].includes(manifest.version)) fail(`Unsupported backup version ${manifest.version}.`);
   const mediaFiles = new Map(Object.entries(files).filter(([name]) => MEDIA_NAME.test(name)).map(([name, data]) => [MEDIA_NAME.exec(name)[1], { name, data }]));
   return validatePayload(payload, { version: manifest.version, mediaFiles });
 }
@@ -119,19 +121,56 @@ export function validatePayload(payload, { version = FORMAT_VERSION, mediaFiles 
     }
     const media = version === 1 ? [] : validateMedia(item.media ?? [], body, mediaFiles);
     for (const entry of media) { if (mediaIds.has(entry.id)) fail('Duplicate media in backup file.'); mediaIds.add(entry.id); }
+    let where;
+    try { where = cleanEntryFields({ place: item.place ?? null, latitude: item.latitude ?? null, longitude: item.longitude ?? null, weather: item.weather ?? null, temperature: item.temperature ?? null }, { partial: true }); }
+    catch { fail('Invalid place or weather in backup file.'); }
     return { id: item.id, journalId: item.journalId, day: item.day, body, mood, starred: bool(item.starred, 'star'), archived: bool(item.archived, 'archive flag'),
-      prompt: prompt || null, media, createdAt: timestamp(item.createdAt, 'entry date'), updatedAt: timestamp(item.updatedAt, 'entry date') };
+      prompt: prompt || null, ...where, media, createdAt: timestamp(item.createdAt, 'entry date'), updatedAt: timestamp(item.updatedAt, 'entry date') };
   });
+  const notes = validateNotes(payload.notes ?? []), summaries = validateSummaries(payload.summaries ?? [], journalIds);
   let settings = {};
   if (payload.settings !== undefined) {
     if (!payload.settings || typeof payload.settings !== 'object') fail('Invalid settings in backup file.');
     const known = Object.fromEntries(Object.entries(payload.settings).filter(([key]) => PORTABLE_FIELDS.includes(key) || SECRET_FIELDS.includes(key)));
     // A goal outside today's options (older backups allowed any number) is ignored rather than rejected.
     if (known.dailyGoal !== undefined && !GOAL_OPTIONS.includes(known.dailyGoal)) delete known.dailyGoal;
+    if (known.askBudget !== undefined && !ASK_BUDGETS.includes(known.askBudget)) delete known.askBudget;
     try { settings = validateSettings(known); } catch { fail('Invalid settings in backup file.'); }
   }
   const selectedJournalId = journalIds.has(payload.selectedJournalId) ? payload.selectedJournalId : null;
-  return { journals, entries, settings, selectedJournalId };
+  return { journals, entries, notes, summaries, settings, selectedJournalId };
+}
+
+function validateNotes(list) {
+  if (!Array.isArray(list) || list.length > MAX_ENTRIES) fail('Invalid AI notes in backup file.');
+  const seen = new Set();
+  return list.map(item => {
+    if (!validEntryId(item?.entryId) || seen.has(item.entryId)) fail('Invalid AI note in backup file.');
+    seen.add(item.entryId);
+    if (!Array.isArray(item.tags) || item.tags.length > 50 || !Array.isArray(item.media) || item.media.length > MAX_PHOTOS) fail('Invalid AI note in backup file.');
+    const media = item.media.map(part => {
+      if (!validEntryId(part?.id)) fail('Invalid AI note in backup file.');
+      return { id: part.id, text: text(part.text, 'AI note', 2000), described: part.described !== false };
+    });
+    return { entryId: item.entryId, summary: text(item.summary, 'AI note', 2000), tags: parseTags(item.tags.filter(tag => typeof tag === 'string')), media,
+      source: text(item.source, 'AI note', 64), model: text(item.model ?? '', 'AI note', 200), createdAt: timestamp(item.createdAt, 'AI note date') };
+  });
+}
+
+function validateSummaries(list, journalIds) {
+  if (!Array.isArray(list) || list.length > MAX_ENTRIES) fail('Invalid summaries in backup file.');
+  const seen = new Set();
+  return list.map(item => {
+    const match = SUMMARY_ID.exec(item?.id ?? '');
+    if (!match || seen.has(item.id) || !journalIds.has(item.journalId) || match[2] !== item.journalId || match[1] !== item.period || match[3] !== item.start
+      || !validDay(item.start) || item.end !== (item.period === 'day' ? item.start : addDays(item.start, 6)) || (item.period === 'week' && weekStart(item.start) !== item.start)
+      || item.id !== summaryId(item.period, item.journalId, item.start)) fail('Invalid summary in backup file.');
+    seen.add(item.id);
+    if (!Number.isInteger(item.entryCount) || item.entryCount < 0) fail('Invalid summary in backup file.');
+    return { id: item.id, journalId: item.journalId, period: item.period, start: item.start, end: item.end, text: text(item.text, 'summary', 4000),
+      entryCount: item.entryCount, source: text(item.source, 'summary', 64), model: text(item.model ?? '', 'summary', 200), hidden: bool(item.hidden ?? false, 'summary flag'),
+      createdAt: timestamp(item.createdAt, 'summary date') };
+  });
 }
 
 /**
@@ -143,7 +182,7 @@ export function importBackup(store, backup, { applySettings = false, importCrede
   const written = [];
   try {
     return store.transaction(() => {
-      const summary = { journalsAdded: 0, journalsUpdated: 0, entriesAdded: 0, entriesUpdated: 0, entriesKept: 0, mediaAdded: 0, settingsApplied: false };
+      const summary = { journalsAdded: 0, journalsUpdated: 0, entriesAdded: 0, entriesUpdated: 0, entriesKept: 0, mediaAdded: 0, notesAdded: 0, summariesAdded: 0, settingsApplied: false };
       for (const journal of backup.journals) {
         const current = store.journal(journal.id);
         if (!current) { store.putJournal(journal); summary.journalsAdded += 1; }
@@ -162,6 +201,16 @@ export function importBackup(store, backup, { applySettings = false, importCrede
         }
         store.putEntry({ ...entry, media });
         if (current) summary.entriesUpdated += 1; else summary.entriesAdded += 1;
+      }
+      // Notes and summaries: the newer copy wins; a note needs its entry here.
+      for (const note of backup.notes || []) {
+        if (!store.entry(note.entryId)) continue;
+        const current = store.note(note.entryId);
+        if (!current || note.createdAt > current.createdAt) { store.putNote(note); summary.notesAdded += 1; }
+      }
+      for (const item of backup.summaries || []) {
+        const current = store.summary(item.id);
+        if (!current || item.createdAt > current.createdAt) { store.putSummary(item); summary.summariesAdded += 1; }
       }
       if (applySettings) {
         const values = Object.fromEntries(Object.entries(backup.settings).filter(([key]) => PORTABLE_FIELDS.includes(key) || (importCredentials && SECRET_FIELDS.includes(key))));

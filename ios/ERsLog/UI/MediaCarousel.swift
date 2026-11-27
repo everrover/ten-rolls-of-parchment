@@ -90,6 +90,12 @@ struct PostCard: View {
             .contentShape(Rectangle())
             .onTapGesture { if !entry.archived { model.open(entry) } }
 
+            let place = Domain.placeLine(entry)
+            if !place.isEmpty {
+                Label(place, systemImage: "mappin.and.ellipse").font(Fonts.text(13)).foregroundStyle(palette.muted)
+                    .padding(.horizontal, 14).padding(.bottom, 8)
+            }
+
             if !entry.media.isEmpty { MediaCarousel(media: entry.media) }
 
             VStack(alignment: .leading, spacing: 6) {
