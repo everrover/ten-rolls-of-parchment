@@ -30,7 +30,7 @@ function Highlighted({ text }) {
  * attached), later edits are patched. Saves are serialized, and pending edits are flushed when the editor unmounts.
  * Under 320 characters an entry is short (shareable, can carry media); from 320 it is long and private.
  */
-export function Editor({ app, editingKey, entryId, initialDay, initialPrompt, isToday }) {
+export function Editor({ app, editingKey, entryId, initialDay, initialPrompt }) {
   const entry = app.entries.find(item => item.id === entryId) || null;
   const [fields, setFields] = useState(() => entry ? fieldsOf(entry) : { ...fieldsOf(null), day: initialDay, prompt: initialPrompt ?? null });
   const [status, setStatus] = useState(entry ? 'saved' : 'empty');
@@ -93,6 +93,7 @@ export function Editor({ app, editingKey, entryId, initialDay, initialPrompt, is
   }, [flush]);
 
   const chars = charCount(fields.body), short = chars < SHORT_LIMIT;
+  const isToday = fields.day === app.today;
   const tags = useMemo(() => extractTags(fields.body), [fields.body]);
   const words = entryWords(fields);
   const live = app.live;
@@ -183,9 +184,9 @@ export function Editor({ app, editingKey, entryId, initialDay, initialPrompt, is
       </footer>
     </article>
 
-    {!isToday && <nav className="entry-nav" aria-label="Entry navigation">
+    {idRef.current && <nav className="entry-nav" aria-label="Entry navigation">
       <button className="button small" disabled={!newer} onClick={() => newer && app.openEntry(newer.id)}><Icon name="left" /> Newer</button>
-      <button className="button small" onClick={() => app.go('entries')}>All entries</button>
+      <button className="button small" onClick={() => app.go('entries')}>Back to feed</button>
       <button className="button small" disabled={!older || older.id === idRef.current} onClick={() => older && app.openEntry(older.id)}>Older <Icon name="right" /></button>
     </nav>}
   </div>;

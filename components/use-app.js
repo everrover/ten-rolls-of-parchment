@@ -5,7 +5,7 @@ import { api } from './client-api.js';
 import { compareEntries, localDay, journalStats } from '../lib/domain.js';
 import { normalizeAccent } from '../lib/accents.js';
 
-const VIEWS = ['today', 'write', 'entries', 'stats', 'archive', 'settings'];
+const VIEWS = ['write', 'entries', 'search', 'stats', 'archive', 'settings'];
 const upsert = (list, entry) => [...list.filter(item => item.id !== entry.id), entry].sort(compareEntries);
 const storage = {
   get(key) { try { return localStorage.getItem(key); } catch { return null; } },
@@ -20,7 +20,8 @@ export function useApp() {
   const [journalId, setJournalId] = useState('');
   const [entries, setEntries] = useState([]);
   const [settings, setSettings] = useState(null);
-  const [view, setView] = useState('today');
+  const [view, setView] = useState('entries');
+  const [feedOnToday, setFeedOnToday] = useState(false); // the feed is showing today's posts → sun icon
   const [editing, setEditing] = useState(null); // { key, id|null, day, prompt }
   const [toast, setToast] = useState(null);
   const [dayFilter, setDayFilter] = useState(null); // Entries filtered to one day (from Stats)
@@ -73,24 +74,20 @@ export function useApp() {
   const live = useMemo(() => entries.filter(entry => !entry.archived), [entries]);
   const stats = useMemo(() => journalStats(entries, today, settings?.dailyGoal ?? 0), [entries, today, settings?.dailyGoal]);
 
-  // ---- Navigation (mirrored in the URL hash: #today, #entries, #archive, #settings, #entry/<id>) ----
-  const openToday = useCallback((list = live) => {
-    const first = list.filter(entry => entry.day === today).sort((a, b) => a.createdAt.localeCompare(b.createdAt))[0];
-    setEditing(first ? { key: `entry:${first.id}`, id: first.id, day: first.day } : { key: `new:${today}:${++seq.current}`, id: null, day: today });
-    setView('today');
-  }, [live, today]);
+  // ---- Navigation (mirrored in the URL hash: #entries, #search, #stats, #archive, #settings, #entry/<id>) ----
   const openEntry = useCallback(id => { setEditing({ key: `entry:${id}`, id, day: null }); setView('write'); }, []);
   const newEntry = useCallback((day = today, prompt = null) => { setEditing({ key: `new:${day}:${++seq.current}`, id: null, day, prompt }); setView('write'); }, [today]);
-  const go = useCallback(next => { if (next === 'today') openToday(); else setView(next); }, [openToday]);
+  // Older links: #today opens the feed (writing today's entry is the normal new-entry flow).
+  const go = useCallback(next => setView(next === 'today' ? 'entries' : next), []);
 
   const entriesRef = useRef(entries);
   entriesRef.current = entries;
   const followHash = useCallback(() => {
     const [name, id] = location.hash.slice(1).split('/');
     if (name === 'entry' && id && entriesRef.current.some(entry => entry.id === id)) openEntry(id);
-    else if (VIEWS.includes(name) && name !== 'write') go(name);
-    else openToday();
-  }, [openEntry, go, openToday]);
+    else if ((VIEWS.includes(name) && name !== 'write') || name === 'today') go(name);
+    else go('entries');
+  }, [openEntry, go]);
   useEffect(() => { if (ready) followHash(); }, [ready]); // eslint-disable-line react-hooks/exhaustive-deps
   // Typed or pasted deep links (#entry/<id>, #entries, …) while the app is open.
   useEffect(() => {
@@ -111,16 +108,15 @@ export function useApp() {
     try {
       const result = await api.post(`/api/journals/${id}/select`);
       setJournalId(id); setEntries(result.entries);
-      const first = result.entries.filter(entry => !entry.archived && entry.day === today)[0];
-      setEditing(first ? { key: `entry:${first.id}`, id: first.id, day: first.day } : { key: `new:${today}:${++seq.current}`, id: null, day: today });
-      setView(current => current === 'write' ? 'today' : current);
+      setEditing(null);
+      setView(current => current === 'write' ? 'entries' : current);
     } catch (error) { fail(error); }
   }, [fail, today]);
   const createJournal = useCallback(async title => {
     const { journal: made } = await api.post('/api/journals', { title });
     setJournals(list => [...list, made]);
     setJournalId(made.id); setEntries([]);
-    setEditing({ key: `new:${today}:${++seq.current}`, id: null, day: today }); setView('today');
+    setEditing(null); setView('entries');
     notify(`Created “${made.title}”.`);
   }, [notify, today]);
   const renameJournal = useCallback(async (id, title) => {
@@ -205,7 +201,8 @@ export function useApp() {
 
   return {
     ready, loadError, reload: load, journals, journal, journalId, entries, live, settings, stats, today, view, editing, toast,
-    setToast, notify, fail, go, openToday, openEntry, newEntry, selectJournal, createJournal, renameJournal,
+    feedOnToday, setFeedOnToday,
+    setToast, notify, fail, go, openEntry, newEntry, selectJournal, createJournal, renameJournal,
     dayFilter, setDayFilter, showDay, createMediaPost, capturing, setCapturing, openCapture,
     createEntry, saveEntry, toggleStar, archiveEntry, restoreEntry, deleteEntry, loadArchive, uploadMedia, removeMedia, draftShare,
     updateSettings, connectModel, listModels, testModel, ask, importBackup,

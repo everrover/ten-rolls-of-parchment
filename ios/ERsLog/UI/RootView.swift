@@ -15,22 +15,23 @@ struct RootView: View {
     var body: some View {
         let palette = model.palette
         TabView(selection: $model.tab) {
-            NavigationStack {
-                EditorView(editing: model.todayEditing, entry: model.todayEditing.id.flatMap { id in model.entries.first { $0.id == id } }, isToday: true)
-                    .id("\(model.journalId):\(model.todayEditing.key)")
-                    .toolbar { journalMenu; ToolbarItem(placement: .topBarTrailing) { CaptureButton() } }
-            }
-            .tabItem { Label(Tab.today.label, systemImage: Tab.today.symbol) }.tag(Tab.today)
-
             NavigationStack(path: $model.path) {
                 EntriesView()
-                    .toolbar { journalMenu; ToolbarItem(placement: .topBarTrailing) { CaptureButton() } }
+                    .toolbar { journalMenu }
                     .navigationDestination(for: Editing.self) { editing in
-                        EditorView(editing: editing, entry: editing.id.flatMap { id in model.entries.first { $0.id == id } }, isToday: false)
+                        EditorView(editing: editing, entry: editing.id.flatMap { id in model.entries.first { $0.id == id } })
                             .id("\(model.journalId):\(editing.key)")
                     }
             }
-            .tabItem { Label(Tab.entries.label, systemImage: Tab.entries.symbol) }.tag(Tab.entries)
+            // While the feed shows today's posts the first tab reads "Today" with a sun; otherwise "Entries".
+            .tabItem {
+                let onToday = model.feedOnToday && model.tab == .entries
+                Label(onToday ? "Today" : Tab.entries.label, systemImage: onToday ? "sun.max" : Tab.entries.symbol)
+            }
+            .tag(Tab.entries)
+
+            NavigationStack { SearchView().toolbar { journalMenu } }
+                .tabItem { Label(Tab.search.label, systemImage: Tab.search.symbol) }.tag(Tab.search)
 
             NavigationStack { StatsView().toolbar { journalMenu } }
                 .tabItem { Label(Tab.stats.label, systemImage: Tab.stats.symbol) }.tag(Tab.stats)
@@ -67,8 +68,8 @@ struct RootView: View {
             // erslog://today, erslog://entries, erslog://stats, erslog://entry/<id>
             guard url.scheme == "erslog" else { return }
             switch url.host {
-            case "today": model.tab = .today
-            case "entries": model.tab = .entries
+            case "today", "entries": model.tab = .entries
+            case "search": model.tab = .search
             case "stats": model.tab = .stats
             case "entry": if let entry = model.entries.first(where: { $0.id == url.lastPathComponent }) { model.open(entry) }
             default: break

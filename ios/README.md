@@ -52,18 +52,20 @@ install is a separate app: export a backup from it and import it into ERs Log.
 | `ERsLog/Core/` | `Domain.swift` (mirror of `lib/domain.js`), `Models.swift` (records, settings, AI prompt defaults), `Database.swift`, `Store.swift` (mirror of `src/store.js`), `Theme.swift` (tokens, accents, preferences) |
 | `ERsLog/Data/` | `Zip.swift`, `Migration.swift` (backups, mirror of `src/migration.js`), `Media.swift` (type sniffing, video length, photo/video preparation) |
 | `ERsLog/Services/` | `ModelClient.swift`, `OnDeviceModel.swift` (Apple Foundation Models), `Ask.swift` (Ask AI + search commands), `Share.swift` (share drafts) |
-| `ERsLog/UI/` | `RootView` (tabs, journal menu, lock), `EditorView`, `HashtagTextView`, `EntriesView` (feed + search bar prompts/Ask AI), `MediaCarousel` (+ `PostCard`), `StatsView`, `CaptureView`, `ShareView`, `ArchiveView`, `SettingsView`, `MarkdownText`, `Brand`, `Components` |
+| `ERsLog/UI/` | `RootView` (tabs, journal menu, lock), `EditorView`, `HashtagTextView`, `EntriesView` (feed), `SearchView` (search, prompts, Ask AI), `MediaCarousel` (+ `PostCard`), `StatsView`, `CaptureView`, `ShareView`, `ArchiveView`, `SettingsView`, `MarkdownText`, `Brand`, `Components` |
 | `../shared/prompts.json` | Daily prompts, bundled as a resource |
 | `ERsLogTests/` | Domain parity, store, media, Ask AI, backups (incl. a web-made fixture and a real Chrome recording) |
 | `scripts/make-icon.swift` | Renders `AppIcon.png` / `AppIcon-Dark.png` |
 
 ## iOS specifics
 
-- Tabs: Today, Entries, Stats, Archive, Settings. The journal menu (logo + name)
-  switches, creates and renames journals; the camera button starts a photo post.
+- Tabs: Today/Entries (the feed: “Today” with a sun while today's posts are at the
+  top, otherwise “Entries” with a book), Search, Stats, Archive, Settings. The
+  journal menu (logo + name) switches, creates and renames journals; on the feed,
+  the camera starts a photo post and the pencil starts a new entry dated today.
 - The editor has no prompts, AI or lookup — select a word and choose **Look Up**
-  for the system dictionary. Prompts and **Ask AI** live in the Entries search
-  field (`/prompt`, `/ask …`, `?…`, or the two buttons under it). Sharing is on
+  for the system dictionary. Prompts and **Ask AI** live in the Search tab
+  (`/prompt`, `/ask …`, `?…`, or the two buttons under the field). Sharing is on
   each short post in the feed.
 - Settings are numbered, collapsible sections with one open at a time, including
   **Privacy**: Face ID / Touch ID / passcode lock, with the journal covered in the

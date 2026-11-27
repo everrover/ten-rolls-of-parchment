@@ -426,4 +426,6 @@ progress::-moz-progress-bar { background: var(--emphasis); }
 .answer-sources { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .write-layout.single { grid-template-columns: minmax(0, 1fr); max-width: 780px; }
 .write-layout .entry-nav { display: flex; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+.search-hints { margin: 4px 0 18px; }
+.search-hints code { font-size: 12px; }
 }

@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.0 — 2026-11-27
+
+- Tabs are now Today/Entries, Search, Stats, Archive, Settings. The separate Today tab is gone: writing today's entry is
+  part of the normal new-entry and edit flow (New entry opens the editor dated today).
+- The first tab shows a sun and "Today" while the feed is showing today's posts, and a book and "Entries" otherwise.
+- New Search tab: search words and #tags, tag chips, /prompt writing prompts and /ask (Ask AI), with matching posts.
+
 ## 1.0.0 — 2026-11-27
 
 First release of **ERs Log** (previously developed as “Ten Rolls of Parchment”), for the browser and iPhone/iPad.

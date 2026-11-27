@@ -49,11 +49,15 @@ final class StoreTests: XCTestCase {
 
     @MainActor func testAppModelDraftAdoptsIdOnFirstSave() throws {
         let model = AppModel(store: try store())
-        let key = model.todayEditing.key
-        XCTAssertNil(model.todayEditing.id)
-        var fields = EntryFields(day: model.today); fields.body = "Morning pages"
-        let entry = try model.save(fields, id: nil, editingKey: key)
-        XCTAssertEqual(model.todayEditing.id, entry.id)
+        // There is no Today tab: a new entry opens in the feed's editor, dated today.
+        XCTAssertEqual(model.tab, .entries)
+        model.newEntry()
+        let editing = try XCTUnwrap(model.path.first)
+        XCTAssertNil(editing.id)
+        XCTAssertEqual(editing.day, model.today)
+        var fields = EntryFields(day: editing.day); fields.body = "Morning pages"
+        let entry = try model.save(fields, id: nil, editingKey: editing.key)
+        XCTAssertEqual(model.path.first?.id, entry.id)
         XCTAssertEqual(model.stats.todayWords, 2)
         XCTAssertEqual(model.stats.streak, 1)
     }

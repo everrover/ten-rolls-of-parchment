@@ -11,7 +11,6 @@ struct EditorView: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.scenePhase) private var scenePhase
     let editing: Editing
-    let isToday: Bool
 
     @State private var fields: EntryFields
     @State private var entryId: String?
@@ -29,9 +28,8 @@ struct EditorView: View {
         var text: String { switch self { case .empty: "Start typing — it saves itself"; case .dirty: "Editing…"; case .saved: "Saved"; case .error: "Not saved — retrying on next edit" } }
     }
 
-    init(editing: Editing, entry: Entry?, isToday: Bool) {
+    init(editing: Editing, entry: Entry?) {
         self.editing = editing
-        self.isToday = isToday
         _fields = State(initialValue: entry.map(EntryFields.init) ?? EntryFields(day: editing.day, prompt: editing.prompt))
         _entryId = State(initialValue: entry?.id)
         _saved = State(initialValue: entry.map(EntryFields.init))
@@ -41,6 +39,7 @@ struct EditorView: View {
     private var stored: Entry? { entryId.flatMap { id in model.entries.first { $0.id == id } } }
     private var media: [MediaItem] { stored?.media ?? [] }
     private var chars: Int { Domain.charCount(fields.body) }
+    private var isToday: Bool { fields.day == model.today }
     private var isShort: Bool { Domain.fitsShort(fields.body) }
     private var tags: [String] { Domain.extractTags(fields.body) }
 
@@ -69,7 +68,7 @@ struct EditorView: View {
         ScrollView {
             VStack(spacing: 16) {
                 sheet
-                if !isToday { navPanel }
+                if entryId != nil { navPanel }
             }
             .padding(sizeClass == .regular ? 24 : 16)
             .frame(maxWidth: 780)
@@ -77,7 +76,7 @@ struct EditorView: View {
         }
         .scrollDismissesKeyboard(.interactively)
         .background(palette.canvas)
-        .navigationTitle(isToday ? "" : Domain.formatDay(fields.day, weekday: false))   // Today already says so on the page
+        .navigationTitle(isToday ? "Today" : Domain.formatDay(fields.day, weekday: false))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {

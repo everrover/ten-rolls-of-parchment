@@ -1,31 +1,36 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Icon } from './ui.js';
 import { Carousel } from './carousel.js';
-import { CommandBar, parseCommand } from './command-bar.js';
 import { ShareDialog } from './share.js';
-import { caption, formatDay, formatMonth, monthKey, moodOf, matchesSearch, onThisDay, HASHTAG } from '../lib/domain.js';
+import { caption, formatDay, formatMonth, monthKey, moodOf, onThisDay, HASHTAG } from '../lib/domain.js';
 
 const PAGE = 20;
 const FILTERS = [['all', 'All'], ['starred', 'Starred'], ['onthisday', 'On this day']];
 
-/** The feed: one column of posts, newest first, grouped by month. */
+/**
+ * The feed (first tab): one column of posts, newest first, grouped by month. While the post at the top of the screen
+ * is from today, the tab shows "Today" with a sun. Writing — today's entry included — happens in the editor.
+ */
 export function EntriesView({ app }) {
   const [filter, setFilter] = useState('all');
-  const [query, setQuery] = useState('');
   const [shown, setShown] = useState(PAGE);
   const day = app.dayFilter;
-  // Commands (/prompt, /ask …, ?…) don't filter the feed; only plain text does.
-  const command = parseCommand(query), search = command.kind === 'search' ? command.query : '';
   const filtered = useMemo(() => app.live.filter(entry =>
-    (filter !== 'starred' || entry.starred) && (filter !== 'onthisday' || onThisDay(entry.day, app.today)) && (!day || entry.day === day) && matchesSearch(entry, search)
-  ), [app.live, filter, search, day, app.today]);
-  const tags = useMemo(() => {
-    const counts = new Map();
-    for (const entry of app.live) for (const tag of entry.tags) counts.set(tag, (counts.get(tag) || 0) + 1);
-    return [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 14);
-  }, [app.live]);
+    (filter !== 'starred' || entry.starred) && (filter !== 'onthisday' || onThisDay(entry.day, app.today)) && (!day || entry.day === day)
+  ), [app.live, filter, day, app.today]);
+  const { setFeedOnToday, today } = app;
+  useEffect(() => {
+    const update = () => {
+      const top = [...document.querySelectorAll('.post[data-day]')].find(post => post.getBoundingClientRect().bottom > 90);
+      setFeedOnToday(top?.dataset.day === today);
+    };
+    update();
+    addEventListener('scroll', update, { passive: true });
+    addEventListener('resize', update);
+    return () => { removeEventListener('scroll', update); removeEventListener('resize', update); setFeedOnToday(false); };
+  }, [setFeedOnToday, today, filtered, shown]);
   const groups = useMemo(() => {
     const list = [];
     for (const entry of filtered.slice(0, shown)) {
@@ -35,30 +40,24 @@ export function EntriesView({ app }) {
     }
     return list;
   }, [filtered, shown]);
-  const toggleTag = tag => setQuery(current => {
-    const token = `#${tag}`, parts = current.split(/\s+/).filter(Boolean);
-    return (parts.includes(token) ? parts.filter(part => part !== token) : [...parts, token]).join(' ');
-  });
 
   return <div className="page feed-page">
     <header className="page-head">
-      <div><h1>Entries</h1><p className="muted">{app.journal?.title}</p></div>
+      <div><h1>{app.feedOnToday ? 'Today' : 'Entries'}</h1><p className="muted">{app.journal?.title}</p></div>
       <div className="row">
         <button className="button" onClick={() => app.openCapture()}><Icon name="camera" /> Photo post</button>
         <button className="button primary" onClick={() => app.newEntry()}><Icon name="plus" /> New entry</button>
       </div>
     </header>
-    <CommandBar app={app} value={query} onChange={value => { setQuery(value); setShown(PAGE); }} />
     <div className="toolbar">
       <div className="segmented" role="group" aria-label="Filter entries">
         {FILTERS.map(([id, label]) => <button key={id} aria-pressed={filter === id} className={filter === id ? 'on' : ''} onClick={() => { setFilter(id); setShown(PAGE); }}>{label}</button>)}
       </div>
     </div>
-    {tags.length > 0 && <div className="chips tag-cloud" aria-label="Tags">{tags.map(([tag, count]) => <button key={tag} className={`chip ${query.split(/\s+/).includes(`#${tag}`) ? 'on' : ''}`} onClick={() => toggleTag(tag)}>#{tag} <span className="muted">{count}</span></button>)}</div>}
     {day && <p className="filter-note">Showing {formatDay(day)} <button className="link-button" onClick={() => app.setDayFilter(null)}>Show all days</button></p>}
 
     {!filtered.length && <div className="empty">
-      {app.live.length ? <p>No entries match.</p> : <><p>No entries yet. The first page is the hardest.</p><button className="button primary" onClick={() => app.go('today')}><Icon name="pen" /> Write today’s entry</button></>}
+      {app.live.length ? <p>No entries match.</p> : <><p>No entries yet. The first page is the hardest.</p><button className="button primary" onClick={() => app.newEntry()}><Icon name="pen" /> Write today’s entry</button></>}
       {filter === 'onthisday' && app.live.length > 0 && <p className="muted">Entries written on {formatDay(app.today, { weekday: false, year: false })} in earlier years appear here.</p>}
     </div>}
     {groups.map(group => <section key={group.key} className="month">
@@ -91,7 +90,7 @@ export function Post({ entry, app, actions, journalTitle }) {
   const short = useMemo(() => caption(entry.body), [entry.body]);
   const full = useMemo(() => open ? caption(entry.body, Infinity).text : short.text, [open, entry.body, short.text]);
   const view = () => !entry.archived && app.openEntry(entry.id);
-  return <article className="post" aria-label={`Entry from ${formatDay(entry.day)}`}>
+  return <article className="post" data-day={entry.day} aria-label={`Entry from ${formatDay(entry.day)}`}>
     <header className="post-head">
       <button className="post-date" onClick={view} disabled={entry.archived}>
         <strong>{new Date(`${entry.day}T12:00:00Z`).getUTCDate()}</strong>

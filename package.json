@@ -1,6 +1,6 @@
 {
   "name": "ers-log",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "description": "ERs Log: a private, local journal for the browser, iPhone and iPad.",
   "type": "module",

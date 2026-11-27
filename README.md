@@ -9,7 +9,7 @@ Nothing is hosted and there are no accounts. The web app runs on your computer
 (`127.0.0.1` only); the iOS app keeps everything on the device. Both use the same
 rules and the same backup format, so a journal can move between them.
 
-**Version 1.0.0** — see [CHANGELOG.md](CHANGELOG.md).
+**Version 1.1.0** — see [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
@@ -29,8 +29,9 @@ rules and the same backup format, so a journal can move between them.
 ## Features
 
 **Writing**
-- **Today** opens today's entry (or a blank page). Everything autosaves — 0.8 s
-  after you stop typing, when you leave, and with ⌘/Ctrl+S.
+- **New entry** opens the editor dated today (change the date to backdate);
+  tap any post to edit it. Everything autosaves — 0.8 s after you stop typing,
+  when you leave, and with ⌘/Ctrl+S.
 - Entries have a date (backdating is fine), an optional mood, Markdown text with a
   Preview tab, and inline `#tags` highlighted as you type. No titles.
 - **Short or long, automatically:** under **320 characters** an entry is *short*
@@ -39,11 +40,16 @@ rules and the same backup format, so a journal can move between them.
   most two minutes. **New photo post** (camera button) takes photos or records a
   video right away and opens a new entry for the caption.
 
+**Tabs:** Today/Entries · Search · Stats · Archive · Settings.
+
 **Reading**
-- **Entries** is an Instagram-style feed: media you can swipe through, then the
+- The first tab is the feed. While the post at the top of the screen is from
+  today it reads **Today** with a sun; once you scroll past today's posts it
+  reads **Entries** with a book.
+- The feed is Instagram-style: media you can swipe through, then the
   caption (about 320 characters, “… more” for the rest). Filters: All, Starred,
   On this day (same date in earlier years). Share a short entry from its post.
-- **The search bar does three things:** type to search (`#tag` matches a tag
+- **Search** (second tab) does three things: type to search (`#tag` matches a tag
   exactly); `/prompt` (or the **Prompt** button) gives a writing prompt; `/ask …`,
   a leading `?`, or **Ask AI** asks your local model about your journal.
 - **Stats**: entries, words, streak and today's progress, plus a streak card —
@@ -131,7 +137,7 @@ Command line build and tests: see [ios/README.md](ios/README.md).
 
 ERs Log works fully without AI. If you run a model server on your own machine
 (or LAN), it can:
-- **Ask AI** (search bar): answer a question using the entries that best match it.
+- **Ask AI** (Search tab): answer a question using the entries that best match it.
 - **Draft with AI** (Share on a short entry): write an Instagram caption or an X post.
 
 Nothing is sent until you press one of those, and never from the entry editor.
@@ -196,7 +202,7 @@ cd ios && xcodebuild -project ERsLog.xcodeproj -scheme ERsLog \
 | Path | Responsibility |
 | --- | --- |
 | `app/`, `proxy.js` | Next.js layout/routes, global CSS, localhost check and CSP |
-| `components/` | React UI: `app-shell.js`, `use-app.js` (state), `editor.js`, `entries.js` (feed), `command-bar.js` (search/prompt/Ask AI), `carousel.js`, `capture.js`, `stats.js`, `share.js`, `archive.js`, `settings.js` |
+| `components/` | React UI: `app-shell.js`, `use-app.js` (state), `editor.js`, `entries.js` (feed), `search.js` + `command-bar.js` (Search tab: search/prompt/Ask AI), `carousel.js`, `capture.js`, `stats.js`, `share.js`, `archive.js`, `settings.js` |
 | `lib/` | Shared rules (`domain.js`), accents, version |
 | `src/` | Server: `api.js`, `store.js` (SQLite), `media.js`, `ask.js`, `share.js`, `models.js`, `migration.js` (backups), `defaults.js` |
 | `shared/prompts.json` | Daily writing prompts (bundled into iOS too) |

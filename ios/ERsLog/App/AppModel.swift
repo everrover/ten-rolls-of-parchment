@@ -1,10 +1,10 @@
 import SwiftUI
 
 enum Tab: String, CaseIterable, Identifiable {
-    case today, entries, stats, archive, settings
+    case entries, search, stats, archive, settings
     var id: String { rawValue }
     var label: String { rawValue.capitalized }
-    var symbol: String { ["today": "sun.max", "entries": "book.closed", "stats": "chart.bar", "archive": "archivebox", "settings": "gearshape"][rawValue]! }
+    var symbol: String { ["entries": "book.closed", "search": "magnifyingglass", "stats": "chart.bar", "archive": "archivebox", "settings": "gearshape"][rawValue]! }
 }
 
 /// What the editor is showing: an existing entry or a new draft. `key` stays the same when a draft is first saved.
@@ -24,8 +24,9 @@ final class AppModel: ObservableObject {
     @Published var entries: [Entry] = []
     @Published var settings = Settings()
     @Published var today = Domain.localDay()
-    @Published var tab: Tab = .today
-    @Published var todayEditing: Editing
+    @Published var tab: Tab = .entries
+    /// The feed is showing today's posts: the first tab then reads "Today" with a sun.
+    @Published var feedOnToday = false
     @Published var path: [Editing] = []
     @Published var toast: Toast?
     @Published var dayFilter: String?   // Entries filtered to one day (from Stats)
@@ -38,9 +39,7 @@ final class AppModel: ObservableObject {
 
     init(store: Store) {
         self.store = store
-        todayEditing = Editing(key: "new:boot", id: nil, day: Domain.localDay())
         reload()
-        openToday()
     }
 
     static func live() -> AppModel {
@@ -65,25 +64,18 @@ final class AppModel: ObservableObject {
 
     func refreshDay() {
         let now = Domain.localDay()
-        if now != today { today = now; if todayEditing.id == nil { openToday() } }
+        if now != today { today = now }
     }
 
     // MARK: Navigation
 
     private func nextKey(_ day: String) -> String { seq += 1; return "new:\(day):\(seq)" }
-    func openToday() {
-        if let first = live.filter({ $0.day == today }).sorted(by: { $0.createdAt < $1.createdAt }).first {
-            todayEditing = Editing(key: "entry:\(first.id)", id: first.id, day: first.day)
-        } else { todayEditing = Editing(key: nextKey(today), id: nil, day: today) }
-    }
     func open(_ entry: Entry) { tab = .entries; path = [Editing(key: "entry:\(entry.id)", id: entry.id, day: entry.day)] }
     func replaceOpen(_ entry: Entry) { path = [Editing(key: "entry:\(entry.id)", id: entry.id, day: entry.day)] }
     func newEntry(day: String? = nil, prompt: String? = nil) {
         tab = .entries
         path = [Editing(key: nextKey(day ?? today), id: nil, day: day ?? today, prompt: prompt)]
     }
-    func newEntryToday() { todayEditing = Editing(key: nextKey(today), id: nil, day: today); tab = .today }
-    func openFromToday(_ entry: Entry) { todayEditing = Editing(key: "entry:\(entry.id)", id: entry.id, day: entry.day) }
 
     // MARK: Journals
 
@@ -93,7 +85,6 @@ final class AppModel: ObservableObject {
             journalId = id
             entries = try store.entries(journal: id)
             path = []
-            openToday()
         } catch { fail(error) }
     }
     func createJournal(_ title: String) throws {
@@ -121,7 +112,6 @@ final class AppModel: ObservableObject {
         let entry = try id.map { try store.updateEntry($0, fields) } ?? store.createEntry(journal: journalId, fields)
         upsert(entry)
         if id == nil {
-            if todayEditing.key == editingKey { todayEditing.id = entry.id }
             if let index = path.firstIndex(where: { $0.key == editingKey }) { path[index].id = entry.id }
         }
         return entry
@@ -133,7 +123,6 @@ final class AppModel: ObservableObject {
         do {
             upsert(try store.setFlags(id, archived: true))
             path.removeAll { $0.id == id }
-            if todayEditing.id == id { openToday() }
             notify("Entry archived. Restore it from Archive.")
         } catch { fail(error) }
     }
@@ -198,7 +187,6 @@ final class AppModel: ObservableObject {
         let summary = try Migration.importBackup(backup, into: store, applySettings: applySettings, importCredentials: applySettings && importCredentials)
         reload()
         path = []
-        openToday()
         return summary
     }
 }

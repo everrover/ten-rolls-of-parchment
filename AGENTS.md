@@ -23,8 +23,10 @@
 - Entries have no titles. Kind is inferred, never stored: under 320 code points = short (media + sharing), else long.
   Tags come from inline #hashtags. Media: ≤3 photos or 1 video ≤120 s, short only; types from bytes. Text can't reach
   320 while media is attached.
-- Entry views (Today/editor) have no prompts, no AI and no word lookup (the OS provides lookup). Prompts (`/prompt`) and
-  AI questions (`/ask …`, `?…`, Ask AI) live in the Entries search bar; sharing (with optional AI drafts) is on feed posts.
+- Tabs, in order: Today/Entries (the feed; "Today" + sun while the top post is from today, else "Entries" + book), Search,
+  Stats, Archive, Settings. There is no separate Today view: writing today's entry is the normal new-entry/edit flow.
+- The editor has no prompts, no AI and no word lookup (the OS provides lookup). Prompts (`/prompt`) and AI questions
+  (`/ask …`, `?…`, Ask AI) live in the Search tab; sharing (with optional AI drafts) is on feed posts.
   AI runs only on an explicit user action. Never post anything automatically.
 - Daily goal is one of 250, 320, 640, 1000 words (`GOAL_OPTIONS` ↔ `Settings.goalOptions`); other stored values fall
   back to 250 and are ignored on import. Goal/streak views appear only on the Stats tab.
