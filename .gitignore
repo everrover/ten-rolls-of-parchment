@@ -1,0 +1,17 @@
+node_modules/
+.next/
+data/
+*.sqlite
+*.sqlite-*
+.env.local
+.DS_Store
+test-results/
+ios/build/
+ios/DerivedData/
+ios/Local.xcconfig
+xcuserdata/
+*.xcuserstate
+*.xcresult
+.claude/settings.local.json
+*.log
+npm-debug.log*

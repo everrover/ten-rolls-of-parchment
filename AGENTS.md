@@ -1,0 +1,36 @@
+# ERs Log — agent instructions
+
+- Read `README.md` (and `ios/README.md` for iOS work) before changing behavior, and keep both current in the same change.
+  Add user-visible changes to `CHANGELOG.md`. Version lives in `package.json`, `lib/version.js` and `ios/project.yml`
+  (`MARKETING_VERSION`); bump all three together and tag `vX.Y.Z`.
+- Personal, local journal named **ERs Log** (internal ids: `ERsLog`, `erslog`). Web: Next.js + React + Tailwind v4,
+  JavaScript only (ES modules), Node 24+ `node:sqlite`, port 3002, localhost only. iOS: SwiftUI, iOS 17+, XcodeGen
+  (`ios/project.yml` is the source of truth). No hosting, no remote, no accounts.
+- Preserve user data. Never reset `data/erslog.sqlite`; schema changes need a versioned migration on both platforms.
+  Keep the one-time move from `parchment.sqlite` and the `parchment-*` preference fallbacks.
+- Parity: `lib/domain.js` ↔ `ios/ERsLog/Core/Domain.swift`, `src/store.js` ↔ `Core/Store.swift`, `src/migration.js` ↔
+  `Data/Migration.swift`, `src/media.js` ↔ `Data/Media.swift`, `src/ask.js` + `components/command-bar.js` (parseCommand) ↔
+  `Services/Ask.swift`, `src/share.js` ↔ `Services/Share.swift`, `src/defaults.js` prompts ↔ `AskPrompts`/`SharePrompts`
+  in `Core/Models.swift`, `styles/tokens.css` + `lib/accents.js` ↔ `Core/Theme.swift`, `components/brand.js` paths ↔
+  `UI/Brand.swift` + `ios/scripts/make-icon.swift`. Change both sides together; keep the pinned test values identical.
+- Prompts live only in `shared/prompts.json` (bundled into iOS). Reordering changes which prompt each day gets.
+- Backup ZIP: `manifest.json` + `erslog.json` + optional `media/<id>.<ext>`, application `ERsLog`, format `erslog` v2.
+  Legacy `TenRollsOfParchment`/`parchment`/`parchment.json` (v1 and v2) must keep importing. Validate everything before
+  one write transaction; merge by id with newer `updatedAt` winning. Credentials only with explicit opt-in. Regenerate
+  the iOS fixture with `node scripts/make-ios-fixture.js` when the format changes.
+- CSP: no inline styles or scripts in the web app (use classes; `style` props break production). Keep the localhost and
+  cross-site write checks in `proxy.js` / `src/api.js`.
+- Entries have no titles. Kind is inferred, never stored: under 320 code points = short (media + sharing), else long.
+  Tags come from inline #hashtags. Media: ≤3 photos or 1 video ≤120 s, short only; types from bytes. Text can't reach
+  320 while media is attached.
+- Entry views (Today/editor) have no prompts, no AI and no word lookup (the OS provides lookup). Prompts (`/prompt`) and
+  AI questions (`/ask …`, `?…`, Ask AI) live in the Entries search bar; sharing (with optional AI drafts) is on feed posts.
+  AI runs only on an explicit user action. Never post anything automatically.
+- Daily goal is one of 250, 320, 640, 1000 words (`GOAL_OPTIONS` ↔ `Settings.goalOptions`); other stored values fall
+  back to 250 and are ignored on import. Goal/streak views appear only on the Stats tab.
+- Settings are numbered, collapsible sections with one open at a time on both platforms.
+- Feed = Instagram-style posts: media carousel, then `caption()` (≈320 code points, "more"); no kind badge there.
+  Carousels page horizontally only; never add gestures that block vertical scroll.
+- Verify: `npm test`, `npm run build`, and `xcodebuild … test` (see ios/README.md). Check dark/light and
+  phone/tablet/desktop widths.
+- Never commit `data/`, `.next/`, `node_modules/`, `ios/build/`, `ios/Local.xcconfig`, secrets, or test artifacts.

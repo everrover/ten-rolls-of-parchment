@@ -1,0 +1,4 @@
+// Device signing. Put your own values in Local.xcconfig (git-ignored); see Local.xcconfig.example.
+// Simulator builds work without it.
+ERSLOG_BUNDLE_PREFIX = local.erslog
+#include? "Local.xcconfig"

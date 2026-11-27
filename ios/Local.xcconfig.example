@@ -1,0 +1,6 @@
+// Copy to Local.xcconfig (git-ignored) and fill in.
+// Team ID: Xcode › Settings › Accounts › your team, or the Signing & Capabilities tab.
+DEVELOPMENT_TEAM = YOURTEAMID
+
+// Bundle IDs must be unique to your account. A free Apple ID ("Personal Team") works: the app uses no App Groups.
+ERSLOG_BUNDLE_PREFIX = com.yourname.erslog
