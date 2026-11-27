@@ -140,7 +140,8 @@ code { font: 12px var(--mono); background: var(--surface); border: 1px solid var
 .tabs button.on { color: var(--emphasis); border-bottom-color: var(--emphasis); }
 /* Inline #tags: the textarea is transparent and sits on top of a copy of the text with the tags highlighted.
    Both share one grid cell, so the copy (with a trailing newline) sets the height and the textarea grows with it. */
-.write-area { display: grid; min-height: max(44vh, 300px); }
+/* About four lines when empty; it grows with the text (the backdrop sizes the grid). */
+.write-area { display: grid; min-height: calc(4 * 18px * 1.75 + 28px); }
 .write-area > .write-backdrop, .write-area > .body-input { grid-area: 1 / 1; margin: 0; border: 0; padding: 14px 0; font: 18px/1.75 var(--serif); white-space: pre-wrap; overflow-wrap: anywhere; word-break: normal; letter-spacing: normal; }
 .write-backdrop { color: transparent; pointer-events: none; }
 .write-backdrop mark.hashtag { color: transparent; background: var(--highlight); box-shadow: 0 0 0 2px var(--highlight); border-radius: 3px; padding: 0; }
@@ -174,7 +175,7 @@ code { font: 12px var(--mono); background: var(--surface); border: 1px solid var
 .modal .segmented { align-self: flex-start; }
 .prompt-input { min-height: 90px; font: 13px/1.5 var(--mono); }
 .prompt-input.tall { min-height: 170px; }
-.preview { min-height: max(48vh, 320px); padding: 14px 0; }
+.preview { min-height: calc(4 * 18px * 1.75 + 28px); padding: 14px 0; }
 .markdown { font: 18px/1.75 var(--serif); overflow-wrap: anywhere; }
 .markdown h1, .markdown h2, .markdown h3 { font-family: var(--serif); margin: 1.2em 0 .4em; }
 .markdown blockquote { margin: 0 0 1em; padding-left: 14px; border-left: 3px solid var(--highlight-line); color: var(--muted); }

@@ -163,7 +163,7 @@ struct EditorView: View {
 
             if preview {
                 Group { if fields.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { Text("Nothing to preview yet.").foregroundStyle(palette.muted) } else { MarkdownText(text: fields.body) } }
-                    .frame(maxWidth: .infinity, minHeight: 300, alignment: .topLeading)
+                    .frame(maxWidth: .infinity, minHeight: HashtagTextView.minimumHeight, alignment: .topLeading)
             } else {
                 HashtagTextView(text: Binding(get: { fields.body }, set: { fields.body = $0; limitHint = false; changed() }), palette: palette,
                                 placeholder: isToday ? "How was today? Add #tags anywhere in the text." : "Write… add #tags anywhere.",

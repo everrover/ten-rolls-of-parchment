@@ -41,10 +41,13 @@ struct HashtagTextView: UIViewRepresentable {
         if view.text != text || context.coordinator.lastPalette != palette { context.coordinator.apply(text, to: view) }
     }
 
+    /// About four lines of text (18 pt serif, 6 pt line spacing, plus insets); the view grows with its text.
+    static var minimumHeight: CGFloat { 4 * (Fonts.serifUIFont(18).lineHeight + 6) + 16 }
+
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
         let width = proposal.width ?? 320
         let fitted = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude))
-        return CGSize(width: width, height: max(fitted.height, 300))
+        return CGSize(width: width, height: max(fitted.height, HashtagTextView.minimumHeight))
     }
 
     final class Coordinator: NSObject, UITextViewDelegate {

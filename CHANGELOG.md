@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- The editor's writing area and Preview start at about four lines and grow with the text, instead of filling half the
+  screen.
+
 ## 1.2.0 — 2026-11-27
 
 - **Ask AI is a chat** (Search tab): follow-up questions keep the conversation and its scope; **New chat** starts over.
